@@ -1,0 +1,931 @@
+#!/bin/bash
+# claude-profile - keep several Claude Code accounts on one Mac.
+# Requirements: docs/requirements.md (IEEE 29148 SRS). Runs with macOS /bin/bash 3.2.
+
+set -u
+LC_COLLATE=C
+
+VERSION="0.1.0"
+PROG="claude-profile"
+LAUNCHER_MARKER="# claude-profile launcher"
+NAME_RE='^[a-z0-9][a-z0-9_-]{0,31}$'
+SETTING_ITEMS=(settings.json CLAUDE.md keybindings.json commands skills agents output-styles rules workflows themes)
+
+# ---------------------------------------------------------------- messages
+
+info() { printf '%s\n' "$*"; }
+err() { printf '%s: error: %s\n' "$PROG" "$*" >&2; }
+warn() { printf '%s: warning: %s\n' "$PROG" "$*" >&2; }
+fail() { err "$*"; exit 1; }
+usage_err() {
+  err "$*"
+  printf "Try '%s help' for the usage.\n" "$PROG" >&2
+  exit 2
+}
+
+usage() {
+  cat <<EOF
+Usage: $PROG <command> [arguments]
+
+Commands:
+  add <name> [--link | --copy | --empty] [--from <profile>]
+             [--except <item>[,<item>...]] [--with-mcp] [--no-login]
+             [--email <address>]
+                         Create a profile, apply settings, create the launcher,
+                         start the sign-in
+  sync <name> [--link | --copy] [--from <profile>] [--except <item>[,<item>...]]
+                         Apply the settings of the source to a profile again
+  list                   Show all profiles with their login state
+  login <name> [-- <options>]
+                         Sign in to a profile
+  logout <name>          Sign out of a profile
+  run <name> [arguments...]
+                         Start Claude Code with a profile
+  path <name>            Print the configuration directory of a profile
+  remove <name> [--yes]  Delete a profile and its launcher
+  help, --help, -h       Show this usage
+  version, --version     Show the version
+
+The name "default" refers to the base directory. It is allowed for --from,
+login, logout, run, and path.
+
+Setting items: ${SETTING_ITEMS[*]}
+Use "plugins" in --except to leave out the plugin directory.
+
+Environment variables (a non-empty value replaces the default):
+  CLAUDE_PROFILE_HOME    profile root          (default: \$HOME/.claude-profiles)
+  CLAUDE_PROFILE_BASE    base directory        (default: \$HOME/.claude)
+  CLAUDE_PROFILE_BIN     launcher directory    (default: \$HOME/.local/bin)
+EOF
+}
+
+# ------------------------------------------------------------------- paths
+
+# Make a path absolute (without resolving links) and remove trailing slashes.
+abs_path() {
+  local p=$1
+  case $p in
+    /*) ;;
+    *) p="$PWD/$p" ;;
+  esac
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
+    p=${p%/}
+  done
+  printf '%s' "$p"
+}
+
+init_paths() {
+  if [ -z "${HOME:-}" ]; then
+    fail "HOME is not set"
+  fi
+  PROFILE_ROOT=$(abs_path "${CLAUDE_PROFILE_HOME:-$HOME/.claude-profiles}")
+  BASE_DIR=$(abs_path "${CLAUDE_PROFILE_BASE:-$HOME/.claude}")
+  BIN_DIR=$(abs_path "${CLAUDE_PROFILE_BIN:-$HOME/.local/bin}")
+}
+
+profile_dir() { printf '%s/%s' "$PROFILE_ROOT" "$1"; }
+launcher_path() { printf '%s/claude-%s' "$BIN_DIR" "$1"; }
+
+# The configuration directory of a profile or of "default".
+config_dir_of() {
+  if [ "$1" = default ]; then
+    printf '%s' "$BASE_DIR"
+  else
+    profile_dir "$1"
+  fi
+}
+
+# ------------------------------------------------------------- name checks
+
+valid_name() { [[ $1 =~ $NAME_RE ]]; }
+
+# check_name <name> <allow_default 0|1>   (usage error when invalid)
+check_name() {
+  if [ "$1" = default ]; then
+    if [ "$2" = 1 ]; then
+      return 0
+    fi
+    usage_err "the name 'default' is not allowed here"
+  fi
+  if ! valid_name "$1"; then
+    usage_err "invalid profile name '$1' (use 1 to 32 characters of a-z, 0-9, '_' and '-'; the first one is a-z or 0-9)"
+  fi
+  if [ "$1" = profile ]; then
+    usage_err "the name 'profile' is reserved"
+  fi
+  return 0
+}
+
+is_setting_item() {
+  local x
+  for x in "${SETTING_ITEMS[@]}"; do
+    if [ "$x" = "$1" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# is_excepted <item> <csv>
+is_excepted() {
+  case ",$2," in
+    *",$1,"*) return 0 ;;
+  esac
+  return 1
+}
+
+# parse_except <csv>: validate, then set EXCEPT_NORM
+parse_except() {
+  local csv=$1 it
+  local -a items
+  case $csv in
+    "" | ,* | *, | *,,*) usage_err "invalid --except list '$csv'" ;;
+  esac
+  IFS=, read -r -a items <<<"$csv"
+  for it in "${items[@]}"; do
+    if [ "$it" != plugins ] && ! is_setting_item "$it"; then
+      usage_err "unknown item '$it' in --except (setting items: ${SETTING_ITEMS[*]}, plugins)"
+    fi
+  done
+  EXCEPT_NORM=$csv
+}
+
+# opt_value <option> <argument-count> <value>: value of an option
+opt_value() {
+  if [ "$2" -lt 1 ]; then
+    usage_err "option $1 needs an argument"
+  fi
+  case $3 in
+    "" | -*) usage_err "option $1 needs an argument" ;;
+  esac
+}
+
+# -------------------------------------------------------- environment, claude
+
+need_programs() {
+  local p missing=0
+  for p in claude jq; do
+    if ! command -v "$p" >/dev/null 2>&1; then
+      err "required program not found on PATH: $p"
+      missing=1
+    fi
+  done
+  if [ "$missing" = 1 ]; then
+    exit 1
+  fi
+}
+
+# Sets ENV_ARGS for a call of claude for a profile (FR-003).
+set_env_args() {
+  if [ "$1" = default ]; then
+    if [ "$BASE_DIR" = "$HOME/.claude" ]; then
+      ENV_ARGS=(-u CLAUDE_CONFIG_DIR)
+    else
+      ENV_ARGS=("CLAUDE_CONFIG_DIR=$BASE_DIR")
+    fi
+  else
+    ENV_ARGS=("CLAUDE_CONFIG_DIR=$(profile_dir "$1")")
+  fi
+}
+
+# claude_for <name> <claude arguments...>
+claude_for() {
+  set_env_args "$1"
+  shift
+  /usr/bin/env "${ENV_ARGS[@]}" claude "$@"
+}
+
+warn_login_env() {
+  local v
+  for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; do
+    if [ -n "${!v+x}" ]; then
+      warn "environment variable $v is set; it overrides the login that a profile stores"
+    fi
+  done
+}
+
+# warn_settings_override <settings.json>
+warn_settings_override() {
+  local f=$1 k
+  [ -f "$f" ] || return 0
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    warn "settings.json of the source contains '$k'; it overrides the login that a profile stores"
+  done < <(jq -r '
+    if type == "object" then
+      ((if has("apiKeyHelper") then "apiKeyHelper" else empty end),
+       ((.env // {}) | if type == "object" then
+          (("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") as $k | select(has($k)) | "env." + $k)
+        else empty end))
+    else empty end' "$f" 2>/dev/null)
+  return 0
+}
+
+# ---------------------------------------------------------------- launchers
+
+# is_launcher <path>: a regular file (not a link) with the marker line
+is_launcher() {
+  local line
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$line" = "$LAUNCHER_MARKER" ]; then
+      return 0
+    fi
+  done <"$1"
+  return 1
+}
+
+# sh_quote <string>: quote for a POSIX shell with single quotes
+sh_quote() {
+  local s=$1 sq="'" r
+  r=${s//$sq/$sq\\$sq$sq}
+  printf "'%s'" "$r"
+}
+
+# write_launcher <name>
+write_launcher() {
+  local name=$1 path tmp dir
+  path=$(launcher_path "$name")
+  dir=$(profile_dir "$name")
+  mkdir -p -- "$BIN_DIR" || return 1
+  tmp="$path.tmp.$$"
+  {
+    printf '#!/bin/sh\n'
+    printf '%s\n' "$LAUNCHER_MARKER"
+    printf 'CLAUDE_CONFIG_DIR=%s\n' "$(sh_quote "$dir")"
+    printf 'export CLAUDE_CONFIG_DIR\n'
+    printf 'exec claude "$@"\n'
+  } >"$tmp" || { rm -f -- "$tmp"; return 1; }
+  if ! chmod 0755 "$tmp" || ! mv -f -- "$tmp" "$path"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  return 0
+}
+
+on_path() {
+  case ":$PATH:" in
+    *":$1:"*) return 0 ;;
+  esac
+  return 1
+}
+
+# ----------------------------------------------------------------- metadata
+
+meta_get() { # <profile dir> <key>
+  local f="$1/.claude-profile/meta" line
+  [ -f "$f" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      "$2="*)
+        printf '%s\n' "${line#*=}"
+        return 0
+        ;;
+    esac
+  done <"$f"
+  return 1
+}
+
+# write_meta <profile dir> <mode> <source> <except> <created>
+write_meta() {
+  local d=$1
+  if [ ! -d "$d/.claude-profile" ]; then
+    mkdir -m 0700 -- "$d/.claude-profile" || return 1
+  fi
+  {
+    printf 'mode=%s\n' "$2"
+    printf 'source=%s\n' "$3"
+    printf 'except=%s\n' "$4"
+    printf 'created=%s\n' "$5"
+    printf 'tool_version=%s\n' "$VERSION"
+  } >"$d/.claude-profile/meta"
+}
+
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# ------------------------------------------------------------- copy and apply
+
+# copy_item <src> <dst>: clone copy first, ordinary copy when the clone fails (FR-013)
+copy_item() {
+  if cp -RcH -- "$1" "$2" 2>/dev/null; then
+    return 0
+  fi
+  rm -rf -- "$2"
+  cp -RH -- "$1" "$2"
+}
+
+BACKUP_DIR=""
+
+# backup_or_remove <dst dir> <path>: prepare an entry of the profile for replacement (FR-031)
+prepare_replace() {
+  local dst=$1 p=$2 base ts d n
+  if [ -L "$p" ]; then
+    rm -f -- "$p"
+    return
+  fi
+  [ -e "$p" ] || return 0
+  if [ -z "$BACKUP_DIR" ]; then
+    base="$dst/.claude-profile/backup"
+    ts=$(date +%Y%m%d-%H%M%S)
+    d="$base/$ts"
+    n=0
+    while [ -e "$d" ]; do
+      n=$((n + 1))
+      d="$base/$ts-$n"
+    done
+    mkdir -p -- "$base" || return 1
+    chmod 0700 "$base" || return 1
+    mkdir -m 0700 -- "$d" || return 1
+    BACKUP_DIR=$d
+  fi
+  mv -- "$p" "$BACKUP_DIR/"
+}
+
+# fix_plugins <real path of source plugins> <profile plugins dir> (FR-015)
+fix_plugins() {
+  local from=$1 to=$2 f
+  rm -rf -- "$to/synced" "$to/.trash" || return 1
+  for f in installed_plugins.json known_marketplaces.json; do
+    [ -f "$to/$f" ] || continue
+    if ! jq --arg from "$from" --arg to "$to" \
+      'walk(if type=="string" and startswith($from) then $to + .[($from|length):] else . end)' \
+      "$to/$f" >"$to/$f.tmp"; then
+      rm -f -- "$to/$f.tmp"
+      err "could not rewrite paths in plugins/$f"
+      return 1
+    fi
+    mv -f -- "$to/$f.tmp" "$to/$f" || return 1
+  done
+  return 0
+}
+
+# apply_items <source dir> <profile dir> <mode link|copy> <except csv>
+apply_items() {
+  local src=$1 dst=$2 mode=$3 exc=$4 item target from
+  for item in "${SETTING_ITEMS[@]}"; do
+    if is_excepted "$item" "$exc"; then
+      continue
+    fi
+    [ -e "$src/$item" ] || continue
+    prepare_replace "$dst" "$dst/$item" || { err "could not replace $item"; return 1; }
+    if [ "$mode" = link ]; then
+      target=$(/bin/realpath "$src/$item") || { err "could not resolve $src/$item"; return 1; }
+      ln -s -- "$target" "$dst/$item" || { err "could not link $item"; return 1; }
+    else
+      copy_item "$src/$item" "$dst/$item" || { err "could not copy $item"; return 1; }
+    fi
+  done
+  if is_excepted plugins "$exc" || [ ! -d "$src/plugins" ]; then
+    return 0
+  fi
+  prepare_replace "$dst" "$dst/plugins" || { err "could not replace plugins"; return 1; }
+  from=$(cd "$src/plugins" && pwd -P) || return 1
+  copy_item "$src/plugins" "$dst/plugins" || { err "could not copy plugins"; return 1; }
+  fix_plugins "$from" "$dst/plugins" || return 1
+  return 0
+}
+
+# ---------------------------------------------------------------------- MCP
+
+# mcp_config_file <source name>: global configuration file of the source (FR-019)
+mcp_config_file() {
+  if [ "$1" = default ]; then
+    if [ -f "$BASE_DIR/.claude.json" ]; then
+      printf '%s' "$BASE_DIR/.claude.json"
+    else
+      printf '%s' "$HOME/.claude.json"
+    fi
+  else
+    printf '%s' "$(profile_dir "$1")/.claude.json"
+  fi
+}
+
+# add_mcp <source name> <profile name>
+add_mcp() {
+  local f names n def
+  f=$(mcp_config_file "$1")
+  if [ ! -f "$f" ]; then
+    info "No global configuration file for the source; no MCP server added."
+    return 0
+  fi
+  names=$(jq -r '(.mcpServers // {}) | keys[]' "$f" 2>/dev/null) || {
+    err "cannot read mcpServers from the global configuration file of the source"
+    return 1
+  }
+  if [ -z "$names" ]; then
+    info "The source has no MCP server."
+    return 0
+  fi
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    def=$(jq -c --arg n "$n" '.mcpServers[$n]' "$f" 2>/dev/null) || {
+      err "cannot read the definition of MCP server '$n'"
+      return 1
+    }
+    if ! printf '%s\n' "$def" | claude_for "$2" mcp add-json --scope user "$n" - >/dev/null 2>&1; then
+      err "claude mcp add-json failed for server '$n' (Claude Code refuses this call inside a Claude Code session)"
+      return 1
+    fi
+    info "Added MCP server: $n"
+  done <<<"$names"
+  return 0
+}
+
+# ------------------------------------------------------------------- remove
+
+# safe_remove_profile_dir <name> (FR-052)
+safe_remove_profile_dir() {
+  local name=$1 d
+  d=$(profile_dir "$name")
+  if [ "$name" = default ] || ! valid_name "$name" || [ "$name" = profile ]; then
+    err "refusing to delete: invalid profile name"
+    return 1
+  fi
+  if [ -z "$PROFILE_ROOT" ] || [ "$PROFILE_ROOT" = / ] || [ "$d" != "$PROFILE_ROOT/$name" ]; then
+    err "refusing to delete: unexpected directory $d"
+    return 1
+  fi
+  if [ -L "$d" ]; then
+    err "refusing to delete: $d is a symbolic link"
+    return 1
+  fi
+  [ -d "$d" ] || return 0
+  rm -rf -- "$d"
+}
+
+# ----------------------------------------------------------------- commands
+
+ADD_NAME=""
+CREATED_DIR=0
+CREATED_LAUNCHER=0
+
+add_rollback() {
+  if [ "$CREATED_LAUNCHER" = 1 ]; then
+    rm -f -- "$(launcher_path "$ADD_NAME")"
+  fi
+  if [ "$CREATED_DIR" = 1 ]; then
+    safe_remove_profile_dir "$ADD_NAME"
+  fi
+}
+
+add_abort() { # <message>
+  err "$1"
+  add_rollback
+  trap - INT TERM
+  err "the profile '$ADD_NAME' was not created"
+  exit 1
+}
+
+add_signal() {
+  add_rollback
+  exit 1
+}
+
+cmd_add() {
+  local name="" mode="" m from="default" from_set=0 exc="" exc_set=0
+  local with_mcp=0 no_login=0 email="" email_set=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --link | --copy | --empty)
+        m=${1#--}
+        if [ -n "$mode" ] && [ "$mode" != "$m" ]; then
+          usage_err "options --link, --copy, and --empty exclude each other"
+        fi
+        mode=$m
+        shift
+        ;;
+      --from)
+        opt_value --from $(($# - 1)) "${2:-}"
+        from=$2
+        from_set=1
+        shift 2
+        ;;
+      --except)
+        opt_value --except $(($# - 1)) "${2:-}"
+        parse_except "$2"
+        exc=$EXCEPT_NORM
+        exc_set=1
+        shift 2
+        ;;
+      --email)
+        opt_value --email $(($# - 1)) "${2:-}"
+        email=$2
+        email_set=1
+        shift 2
+        ;;
+      --with-mcp)
+        with_mcp=1
+        shift
+        ;;
+      --no-login)
+        no_login=1
+        shift
+        ;;
+      -*) usage_err "unknown option for add: $1" ;;
+      *)
+        if [ -n "$name" ]; then
+          usage_err "unexpected argument: $1"
+        fi
+        name=$1
+        shift
+        ;;
+    esac
+  done
+  [ -n "$name" ] || usage_err "add needs a profile name"
+  [ -n "$mode" ] || mode="link"
+  check_name "$name" 0
+  check_name "$from" 1
+  if [ "$mode" = empty ] && { [ "$from_set" = 1 ] || [ "$exc_set" = 1 ]; }; then
+    usage_err "--empty cannot be used together with --from or --except"
+  fi
+  if [ "$email_set" = 1 ] && [ "$no_login" = 1 ]; then
+    usage_err "--email cannot be used together with --no-login"
+  fi
+  need_programs
+  init_paths
+
+  # Preconditions (FR-011): nothing is changed before all of them pass.
+  local dir launcher src_dir
+  dir=$(profile_dir "$name")
+  launcher=$(launcher_path "$name")
+  if [ -e "$dir" ] || [ -L "$dir" ]; then
+    fail "profile '$name' already exists: $dir"
+  fi
+  if [ -e "$launcher" ] || [ -L "$launcher" ]; then
+    if ! is_launcher "$launcher"; then
+      fail "$launcher exists and is not a $PROG launcher"
+    fi
+  fi
+  src_dir=$(config_dir_of "$from")
+  if [ "$mode" != empty ]; then
+    if [ "$from" != default ] && [ ! -d "$src_dir" ]; then
+      fail "source profile '$from' does not exist"
+    fi
+    if [ ! -d "$src_dir" ]; then
+      fail "source directory does not exist: $src_dir"
+    fi
+  fi
+
+  warn_login_env
+  if [ "$mode" != empty ] && ! is_excepted settings.json "$exc"; then
+    warn_settings_override "$src_dir/settings.json"
+  fi
+
+  ADD_NAME=$name
+  trap add_signal INT TERM
+
+  # Step 2: directory and metadata (FR-010, FR-024, NFR-005)
+  if [ ! -d "$PROFILE_ROOT" ]; then
+    mkdir -p -- "$PROFILE_ROOT" || add_abort "cannot create $PROFILE_ROOT"
+    chmod 0700 "$PROFILE_ROOT" || add_abort "cannot set the mode of $PROFILE_ROOT"
+  fi
+  mkdir -m 0700 -- "$dir" || add_abort "cannot create $dir"
+  CREATED_DIR=1
+  local meta_source=""
+  if [ "$mode" != empty ]; then
+    meta_source=$from
+  fi
+  write_meta "$dir" "$mode" "$meta_source" "$exc" "$(now_iso)" || add_abort "cannot write the metadata"
+
+  # Step 3: setting items and plugin item
+  if [ "$mode" != empty ]; then
+    BACKUP_DIR=""
+    apply_items "$src_dir" "$dir" "$mode" "$exc" || add_abort "cannot apply the settings of '$from'"
+  fi
+
+  # Step 4: MCP servers
+  if [ "$with_mcp" = 1 ]; then
+    add_mcp "$from" "$name" || add_abort "cannot add the MCP servers"
+  fi
+
+  # Step 5: launcher
+  write_launcher "$name" || add_abort "cannot create the launcher $launcher"
+  CREATED_LAUNCHER=1
+  trap - INT TERM
+
+  info "Created profile '$name' ($mode mode): $dir"
+  info "Launcher: claude-$name ($launcher)"
+  info "Start it with: claude-$name   (or: $PROG run $name)"
+  if ! on_path "$BIN_DIR"; then
+    info "Notice: $BIN_DIR is not in PATH. Add it with this line in your shell startup file:"
+    # shellcheck disable=SC2016 # the line is printed literally on purpose
+    printf 'export PATH="%s:$PATH"\n' "$BIN_DIR"
+  fi
+
+  # Step 6: sign-in (FR-022)
+  if [ "$no_login" = 0 ]; then
+    local -a login_args=(auth login)
+    if [ "$email_set" = 1 ]; then
+      login_args=(auth login --email "$email")
+    fi
+    if ! claude_for "$name" "${login_args[@]}"; then
+      warn "the sign-in did not complete; the profile is kept"
+      info "Sign in later with: $PROG login $name"
+    fi
+  else
+    info "Sign in with: $PROG login $name"
+  fi
+  exit 0
+}
+
+cmd_sync() {
+  local name="" mode="" m from="" exc="" exc_set=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --link | --copy)
+        m=${1#--}
+        if [ -n "$mode" ] && [ "$mode" != "$m" ]; then
+          usage_err "options --link and --copy exclude each other"
+        fi
+        mode=$m
+        shift
+        ;;
+      --from)
+        opt_value --from $(($# - 1)) "${2:-}"
+        from=$2
+        shift 2
+        ;;
+      --except)
+        opt_value --except $(($# - 1)) "${2:-}"
+        parse_except "$2"
+        exc=$EXCEPT_NORM
+        exc_set=1
+        shift 2
+        ;;
+      -*) usage_err "unknown option for sync: $1" ;;
+      *)
+        if [ -n "$name" ]; then
+          usage_err "unexpected argument: $1"
+        fi
+        name=$1
+        shift
+        ;;
+    esac
+  done
+  [ -n "$name" ] || usage_err "sync needs a profile name"
+  check_name "$name" 0
+  if [ -n "$from" ]; then
+    check_name "$from" 1
+  fi
+  need_programs
+  init_paths
+
+  local dir
+  dir=$(profile_dir "$name")
+  if [ ! -d "$dir" ]; then
+    fail "profile '$name' does not exist"
+  fi
+  local meta_mode meta_source meta_exc created
+  meta_mode=$(meta_get "$dir" mode) || meta_mode=""
+  meta_source=$(meta_get "$dir" source) || meta_source=""
+  meta_exc=$(meta_get "$dir" except) || meta_exc=""
+  created=$(meta_get "$dir" created) || created=""
+  [ -n "$created" ] || created=$(now_iso)
+
+  [ -n "$mode" ] || mode=$meta_mode
+  case $mode in
+    link | copy) ;;
+    empty)
+      err "profile '$name' is in empty mode; give --link or --copy to apply settings"
+      exit 2
+      ;;
+    *) mode="link" ;;
+  esac
+  [ -n "$from" ] || from=$meta_source
+  [ -n "$from" ] || from=default
+  if [ "$exc_set" = 0 ]; then
+    exc=$meta_exc
+  fi
+  if [ "$from" = "$name" ]; then
+    usage_err "a profile cannot be its own source"
+  fi
+  local src_dir
+  src_dir=$(config_dir_of "$from")
+  if [ "$from" != default ] && [ ! -d "$src_dir" ]; then
+    fail "source profile '$from' does not exist"
+  fi
+  if [ ! -d "$src_dir" ]; then
+    fail "source directory does not exist: $src_dir"
+  fi
+
+  if ! is_excepted settings.json "$exc"; then
+    warn_settings_override "$src_dir/settings.json"
+  fi
+
+  BACKUP_DIR=""
+  if ! apply_items "$src_dir" "$dir" "$mode" "$exc"; then
+    if [ -n "$BACKUP_DIR" ]; then
+      info "Replaced entries were moved to: $BACKUP_DIR"
+    fi
+    fail "sync of '$name' failed"
+  fi
+  write_meta "$dir" "$mode" "$from" "$exc" "$created" || fail "cannot write the metadata"
+  info "Synced profile '$name' ($mode mode, source '$from')."
+  if [ -n "$BACKUP_DIR" ]; then
+    info "Replaced entries were moved to: $BACKUP_DIR"
+  fi
+  exit 0
+}
+
+cmd_list() {
+  [ $# -eq 0 ] || usage_err "list takes no arguments"
+  need_programs
+  init_paths
+  warn_login_env
+  printf '%-16s %-6s %-16s %-30s %-12s %s\n' NAME MODE SOURCE LOGIN PLAN LAUNCHER
+  list_line default base - claude
+  local d name mode source launcher
+  for d in "$PROFILE_ROOT"/*/; do
+    [ -d "$d" ] || continue
+    name=${d%/}
+    name=${name##*/}
+    valid_name "$name" || continue
+    [ "$name" != profile ] || continue
+    mode=$(meta_get "${d%/}" mode) || mode="?"
+    [ -n "$mode" ] || mode="?"
+    source=$(meta_get "${d%/}" source) || source="-"
+    [ -n "$source" ] || source="-"
+    if is_launcher "$(launcher_path "$name")"; then
+      launcher="claude-$name"
+    else
+      launcher="-"
+    fi
+    list_line "$name" "$mode" "$source" "$launcher"
+  done
+  exit 0
+}
+
+# list_line <name> <mode> <source> <launcher>
+list_line() {
+  local out li email plan
+  out=$(claude_for "$1" auth status --json 2>/dev/null </dev/null)
+  li=$(printf '%s' "$out" | jq -r '.loggedIn' 2>/dev/null)
+  case $li in
+    true)
+      email=$(printf '%s' "$out" | jq -r '.email // empty' 2>/dev/null)
+      plan=$(printf '%s' "$out" | jq -r '.subscriptionType // empty' 2>/dev/null)
+      [ -n "$email" ] || email="?"
+      [ -n "$plan" ] || plan="-"
+      ;;
+    false)
+      email="-"
+      plan="-"
+      ;;
+    *)
+      email="?"
+      plan="-"
+      ;;
+  esac
+  printf '%-16s %-6s %-16s %-30s %-12s %s\n' "$1" "$2" "$3" "$email" "$plan" "$4"
+}
+
+# require_profile <name>: an existing named profile, or default
+require_profile() {
+  if [ "$1" != default ] && [ ! -d "$(profile_dir "$1")" ]; then
+    fail "profile '$1' does not exist"
+  fi
+}
+
+cmd_login() {
+  local name=""
+  [ $# -ge 1 ] || usage_err "login needs a profile name"
+  name=$1
+  shift
+  if [ $# -gt 0 ]; then
+    if [ "$1" != -- ]; then
+      usage_err "unexpected argument: $1 (give options for claude after --)"
+    fi
+    shift
+  fi
+  check_name "$name" 1
+  need_programs
+  init_paths
+  warn_login_env
+  require_profile "$name"
+  claude_for "$name" auth login "$@"
+  exit $?
+}
+
+cmd_logout() {
+  [ $# -ge 1 ] || usage_err "logout needs a profile name"
+  [ $# -le 1 ] || usage_err "unexpected argument: $2"
+  check_name "$1" 1
+  need_programs
+  init_paths
+  require_profile "$1"
+  claude_for "$1" auth logout
+  exit $?
+}
+
+cmd_run() {
+  local name
+  [ $# -ge 1 ] || usage_err "run needs a profile name"
+  name=$1
+  shift
+  check_name "$name" 1
+  need_programs
+  init_paths
+  warn_login_env
+  require_profile "$name"
+  set_env_args "$name"
+  exec /usr/bin/env "${ENV_ARGS[@]}" claude "$@"
+}
+
+cmd_path() {
+  [ $# -ge 1 ] || usage_err "path needs a profile name"
+  [ $# -le 1 ] || usage_err "unexpected argument: $2"
+  check_name "$1" 1
+  need_programs
+  init_paths
+  require_profile "$1"
+  printf '%s\n' "$(config_dir_of "$1")"
+  exit 0
+}
+
+cmd_remove() {
+  local name="" yes=0 line
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --yes)
+        yes=1
+        shift
+        ;;
+      -*) usage_err "unknown option for remove: $1" ;;
+      *)
+        if [ -n "$name" ]; then
+          usage_err "unexpected argument: $1"
+        fi
+        name=$1
+        shift
+        ;;
+    esac
+  done
+  [ -n "$name" ] || usage_err "remove needs a profile name"
+  check_name "$name" 0
+  need_programs
+  init_paths
+  local dir launcher
+  dir=$(profile_dir "$name")
+  launcher=$(launcher_path "$name")
+  if [ -L "$dir" ]; then
+    fail "refusing to remove: $dir is a symbolic link"
+  fi
+  if [ ! -d "$dir" ]; then
+    fail "profile '$name' does not exist"
+  fi
+
+  if [ "$yes" = 0 ]; then
+    info "This deletes the profile '$name' and its launcher. The conversation history and the memory of the profile will be deleted."
+    printf "Type the profile name '%s' to confirm: " "$name"
+    line=""
+    IFS= read -r line || true
+    if [ "$line" != "$name" ]; then
+      err "confirmation does not match; nothing was removed"
+      exit 1
+    fi
+  fi
+
+  if ! claude_for "$name" auth logout; then
+    warn "the sign-out failed; the removal continues"
+  fi
+  if is_launcher "$launcher"; then
+    rm -f -- "$launcher" || fail "cannot delete the launcher $launcher"
+  fi
+  safe_remove_profile_dir "$name" || fail "cannot delete $dir"
+  info "Removed profile '$name'."
+  exit 0
+}
+
+# --------------------------------------------------------------------- main
+
+main() {
+  if [ $# -eq 0 ]; then
+    usage >&2
+    exit 2
+  fi
+  local cmd=$1
+  shift
+  case $cmd in
+    help | --help | -h)
+      [ $# -eq 0 ] || usage_err "help takes no arguments"
+      usage
+      exit 0
+      ;;
+    version | --version)
+      [ $# -eq 0 ] || usage_err "version takes no arguments"
+      info "$PROG $VERSION"
+      exit 0
+      ;;
+    add) cmd_add "$@" ;;
+    sync) cmd_sync "$@" ;;
+    list) cmd_list "$@" ;;
+    login) cmd_login "$@" ;;
+    logout) cmd_logout "$@" ;;
+    run) cmd_run "$@" ;;
+    path) cmd_path "$@" ;;
+    remove) cmd_remove "$@" ;;
+    *) usage_err "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"
