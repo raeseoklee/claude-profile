@@ -29,12 +29,14 @@ Usage: $PROG <command> [arguments]
 
 Commands:
   add <name> [--link | --copy | --empty] [--from <profile>]
-             [--except <item>[,<item>...]] [--with-mcp] [--no-login]
+             [--except <item>[,<item>...] | --except none] [--with-mcp] [--no-login]
              [--email <address>]
                          Create a profile, apply settings, create the launcher,
                          start the sign-in
-  sync <name> [--link | --copy] [--from <profile>] [--except <item>[,<item>...]]
-                         Apply the settings of the source to a profile again
+  sync <name> [--link | --copy] [--from <profile>]
+             [--except <item>[,<item>...] | --except none] [--plugins]
+                         Apply the settings of the source to a profile again.
+                         The plugins directory is copied only with --plugins
   list                   Show all profiles with their login state
   login <name> [-- <options>]
                          Sign in to a profile
@@ -51,6 +53,7 @@ login, logout, run, and path.
 
 Setting items: ${SETTING_ITEMS[*]}
 Use "plugins" in --except to leave out the plugin directory.
+Use "--except none" for an empty list of exclusions (only as the whole value).
 
 Environment variables (a non-empty value replaces the default):
   CLAUDE_PROFILE_HOME    profile root          (default: \$HOME/.claude-profiles)
@@ -134,17 +137,34 @@ is_excepted() {
   return 1
 }
 
+# csv_without <csv> <item>
+csv_without() {
+  local out="" it
+  local -a items
+  [ -n "$1" ] || return 0
+  IFS=, read -r -a items <<<"$1"
+  for it in "${items[@]}"; do
+    [ "$it" = "$2" ] && continue
+    out=${out:+$out,}$it
+  done
+  printf '%s' "$out"
+}
+
 # parse_except <csv>: validate, then set EXCEPT_NORM
 parse_except() {
   local csv=$1 it
   local -a items
+  if [ "$csv" = none ]; then
+    EXCEPT_NORM=""
+    return 0
+  fi
   case $csv in
     "" | ,* | *, | *,,*) usage_err "invalid --except list '$csv'" ;;
   esac
   IFS=, read -r -a items <<<"$csv"
   for it in "${items[@]}"; do
     if [ "$it" != plugins ] && ! is_setting_item "$it"; then
-      usage_err "unknown item '$it' in --except (setting items: ${SETTING_ITEMS[*]}, plugins)"
+      usage_err "unknown item '$it' in --except (setting items: ${SETTING_ITEMS[*]}, plugins; or the whole value 'none')"
     fi
   done
   EXCEPT_NORM=$csv
@@ -315,6 +335,7 @@ copy_item() {
 }
 
 BACKUP_DIR=""
+APPLY_PLUGINS=1
 
 # backup_or_remove <dst dir> <path>: prepare an entry of the profile for replacement (FR-031)
 prepare_replace() {
@@ -341,14 +362,14 @@ prepare_replace() {
   mv -- "$p" "$BACKUP_DIR/"
 }
 
-# fix_plugins <real path of source plugins> <profile plugins dir> (FR-015)
+# fix_plugins <real path of source plugins> <logical path of source plugins> <profile plugins dir> (FR-015)
 fix_plugins() {
-  local from=$1 to=$2 f
+  local from=$1 logical=$2 to=$3 f
   rm -rf -- "$to/synced" "$to/.trash" || return 1
   for f in installed_plugins.json known_marketplaces.json; do
     [ -f "$to/$f" ] || continue
-    if ! jq --arg from "$from" --arg to "$to" \
-      'walk(if type=="string" and startswith($from) then $to + .[($from|length):] else . end)' \
+    if ! jq --arg a "$from" --arg b "$logical" --arg to "$to" \
+      'def rw: if . == $a or startswith($a + "/") then $to + .[($a|length):] elif . == $b or startswith($b + "/") then $to + .[($b|length):] else . end; walk(if type == "string" then rw else . end)' \
       "$to/$f" >"$to/$f.tmp"; then
       rm -f -- "$to/$f.tmp"
       err "could not rewrite paths in plugins/$f"
@@ -375,13 +396,13 @@ apply_items() {
       copy_item "$src/$item" "$dst/$item" || { err "could not copy $item"; return 1; }
     fi
   done
-  if is_excepted plugins "$exc" || [ ! -d "$src/plugins" ]; then
+  if [ "$APPLY_PLUGINS" = 0 ] || is_excepted plugins "$exc" || [ ! -d "$src/plugins" ]; then
     return 0
   fi
   prepare_replace "$dst" "$dst/plugins" || { err "could not replace plugins"; return 1; }
   from=$(cd "$src/plugins" && pwd -P) || return 1
   copy_item "$src/plugins" "$dst/plugins" || { err "could not copy plugins"; return 1; }
-  fix_plugins "$from" "$dst/plugins" || return 1
+  fix_plugins "$from" "$src/plugins" "$dst/plugins" || return 1
   return 0
 }
 
@@ -423,7 +444,7 @@ add_mcp() {
       return 1
     }
     if ! printf '%s\n' "$def" | claude_for "$2" mcp add-json --scope user "$n" - >/dev/null 2>&1; then
-      err "claude mcp add-json failed for server '$n' (Claude Code refuses this call inside a Claude Code session)"
+      err "claude mcp add-json failed for server '$n'. One known cause: Claude Code refuses this call inside a Claude Code session. Run the command in a terminal."
       return 1
     fi
     info "Added MCP server: $n"
@@ -629,7 +650,7 @@ cmd_add() {
 }
 
 cmd_sync() {
-  local name="" mode="" m from="" exc="" exc_set=0
+  local name="" mode="" m from="" exc="" exc_set=0 plugins=0 exc_cli_plugins=0
   while [ $# -gt 0 ]; do
     case $1 in
       --link | --copy)
@@ -650,7 +671,14 @@ cmd_sync() {
         parse_except "$2"
         exc=$EXCEPT_NORM
         exc_set=1
+        if is_excepted plugins "$exc"; then
+          exc_cli_plugins=1
+        fi
         shift 2
+        ;;
+      --plugins)
+        plugins=1
+        shift
         ;;
       -*) usage_err "unknown option for sync: $1" ;;
       *)
@@ -666,6 +694,9 @@ cmd_sync() {
   check_name "$name" 0
   if [ -n "$from" ]; then
     check_name "$from" 1
+  fi
+  if [ "$plugins" = 1 ] && [ "$exc_cli_plugins" = 1 ]; then
+    usage_err "--plugins cannot be used together with --except that names plugins"
   fi
   need_programs
   init_paths
@@ -696,6 +727,11 @@ cmd_sync() {
   if [ "$exc_set" = 0 ]; then
     exc=$meta_exc
   fi
+  if [ "$plugins" = 1 ]; then
+    # FR-033: --plugins overrides a "plugins" exclusion that comes from the metadata
+    exc=$(csv_without "$exc" plugins)
+  fi
+  APPLY_PLUGINS=$plugins
   if [ "$from" = "$name" ]; then
     usage_err "a profile cannot be its own source"
   fi
@@ -872,6 +908,9 @@ cmd_remove() {
   fi
   if [ ! -d "$dir" ]; then
     fail "profile '$name' does not exist"
+  fi
+  if [ ! -f "$dir/.claude-profile/meta" ] || [ -L "$dir/.claude-profile/meta" ]; then
+    fail "refusing to remove: $dir has no $PROG metadata file (.claude-profile/meta); it is not a profile of this tool"
   fi
 
   if [ "$yes" = 0 ]; then

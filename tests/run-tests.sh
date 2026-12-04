@@ -553,6 +553,16 @@ rs FR-011 "missing source directory: message, nothing created"
 tool add q --empty --no-login
 [ "$RC" -eq 0 ]
 rs FR-011 "empty mode needs no source"
+snap1=$(tree_sum "$E")
+tool add q2 --email user@example.com --no-login
+snap2=$(tree_sum "$E")
+[ "$RC" -eq 2 ] && [ -n "$ERR" ] && [ "$snap1" = "$snap2" ] && [ -z "$(calls)" ]
+rs FR-011 "--email together with --no-login: status 2, message, nothing changed"
+tool add q3 --empty --except none --no-login
+r1=$RC
+tool add q4 --empty --except none,plugins --no-login
+[ "$r1" -eq 2 ] && [ "$RC" -eq 2 ] && [ ! -e "$ROOT/q3" ] && [ ! -e "$ROOT/q4" ]
+rs FR-011 "--empty with --except none is a usage error"
 
 # ============================================================== FR-012 FR-018 NFR-003
 
@@ -632,6 +642,15 @@ first=$(head -1 "$CP_LOG")
 case $first in -RcH*) r=0 ;; *) r=1 ;; esac
 res FR-013 "the clone copy (cp -c) is tried first" "$r"
 
+newenv
+mkbase
+mkdir -p "$E/outside"
+printf 'out\n' >"$E/outside/o.txt"
+ln -s "$E/outside" "$BASE/skills/x"
+tool add il --copy --no-login
+[ "$RC" -eq 0 ] && [ -d "$ROOT/il/skills" ] && [ ! -L "$ROOT/il/skills" ] && [ -L "$ROOT/il/skills/x" ] && [ "$(readlink "$ROOT/il/skills/x")" = "$E/outside" ]
+rs FR-013 "a symbolic link inside a source directory stays a link with the same target in the copy"
+
 # ============================================================== FR-014
 
 newenv
@@ -670,6 +689,38 @@ rs FR-015 "the source plugins directory is unchanged"
 tool add noplug --except plugins --no-login
 [ ! -e "$ROOT/noplug/plugins" ] && [ -L "$ROOT/noplug/settings.json" ]
 rs FR-015 "--except plugins leaves out the plugin item"
+
+# FR-015 (round 2): exact path match, both forms of the source path
+newenv
+mkbase
+mkdir -p "$E/realbase"
+rm -rf "$E/realbase"
+mv "$BASE" "$E/realbase"
+ln -s "$E/realbase" "$E/linkbase"
+CLAUDE_PROFILE_BASE=$E/linkbase
+export CLAUDE_PROFILE_BASE
+REAL=$(cd "$E/realbase/plugins" && pwd -P)
+LOGI=$E/linkbase/plugins
+printf '{"a":"%s","b":"%s/x/y","c":"%s2/x","d":"%s","e":"%s/z","f":["%s",{"g":"%s/w"}],"h":"%s-other","n":1}\n' \
+  "$REAL" "$REAL" "$REAL" "$LOGI" "$LOGI" "$REAL" "$LOGI" "$LOGI" >"$E/realbase/plugins/installed_plugins.json"
+printf '{"m":{"installLocation":"%s/marketplaces/m","alt":"%s/marketplaces/m"}}\n' "$REAL" "$LOGI" >"$E/realbase/plugins/known_marketplaces.json"
+tool add pl --copy --no-login
+pd=$ROOT/pl/plugins
+ij=$pd/installed_plugins.json
+[ "$RC" -eq 0 ] && [ "$(jq -r .a "$ij")" = "$pd" ] && [ "$(jq -r .d "$ij")" = "$pd" ]
+rs FR-015 "a value equal to the source plugins path (real or logical) becomes the profile path"
+[ "$(jq -r .b "$ij")" = "$pd/x/y" ] && [ "$(jq -r .e "$ij")" = "$pd/z" ] && [ "$(jq -r '.f[0]' "$ij")" = "$pd" ] && [ "$(jq -r '.f[1].g' "$ij")" = "$pd/w" ] && [ "$(jq -r .n "$ij")" = 1 ]
+rs FR-015 "values that start with the source path and a slash are rewritten (nested too)"
+[ "$(jq -r .c "$ij")" = "${REAL}2/x" ] && [ "$(jq -r .h "$ij")" = "$LOGI-other" ]
+rs FR-015 "a value that only shares the prefix stays unchanged"
+r=0
+for f in "$ij" "$pd/known_marketplaces.json"; do
+  left=$(jq -r --arg a "$REAL" --arg b "$LOGI" '[.. | strings | select(. == $a or startswith($a + "/") or . == $b or startswith($b + "/"))] | length' "$f")
+  [ "$left" = 0 ] || r=1
+done
+[ "$(jq -r .m.installLocation "$pd/known_marketplaces.json")" = "$pd/marketplaces/m" ] || r=1
+[ "$(jq -r .m.alt "$pd/known_marketplaces.json")" = "$pd/marketplaces/m" ] || r=1
+res FR-015 "base reached through a symbolic link: no value of either form remains" "$r"
 
 # ============================================================== FR-016
 
@@ -712,6 +763,27 @@ tool sync x --except nosuch
 rs FR-017 "sync: unknown item name gives status 2"
 [ "$(mget "$ROOT/x/.claude-profile/meta" except)" = "settings.json,skills,plugins" ]
 rs FR-017 "exclusions are recorded in the metadata"
+
+# FR-017 (round 2): none
+newenv
+mkbase
+tool add nx --except settings.json --no-login
+[ "$RC" -eq 0 ] && [ ! -e "$ROOT/nx/settings.json" ] && [ "$(mget "$ROOT/nx/.claude-profile/meta" except)" = settings.json ]
+rs FR-017 "setup: profile made with --except settings.json"
+tool sync nx --except none
+[ "$RC" -eq 0 ] && [ -L "$ROOT/nx/settings.json" ] && grep -q '^except=$' "$ROOT/nx/.claude-profile/meta"
+rs FR-017 "sync --except none applies settings.json and writes an empty except"
+tool add n2 --except none --no-login
+[ "$RC" -eq 0 ] && [ -L "$ROOT/n2/settings.json" ] && [ -d "$ROOT/n2/plugins" ] && grep -q '^except=$' "$ROOT/n2/.claude-profile/meta"
+rs FR-017 "add --except none excludes nothing; except is empty in the metadata"
+snap1=$(tree_sum "$E")
+tool add n3 --except none,plugins --no-login
+r1=$RC
+tool sync nx --except none,plugins
+r2=$RC
+tool add n4 --except plugins,none --no-login
+[ "$r1" -eq 2 ] && [ "$r2" -eq 2 ] && [ "$RC" -eq 2 ] && [ "$snap1" = "$(tree_sum "$E")" ]
+rs FR-017 "none is valid only as the whole value (none,plugins is a usage error, nothing changed)"
 
 # ============================================================== FR-020 FR-021
 
@@ -788,6 +860,8 @@ rs FR-023 "forced failure in step 3: directory and launcher absent, status 1"
 STUB_MCP_FAIL=1 tool add r2 --with-mcp
 [ "$RC" -eq 1 ] && [ ! -e "$ROOT/r2" ] && [ ! -e "$BIN/claude-r2" ] && ! calls | grep -q 'auth login'
 rs FR-023 "forced failure in step 4: directory and launcher absent, status 1"
+has "$ERR" "One known cause" && has "$ERR" "inside a Claude Code session" && has "$ERR" "Run the command in a terminal" && has "$ERR" "failed for server 'alpha'"
+rs FR-019 "failure text names the server and gives the cause as one known cause, not as a fact"
 has "$OUT$ERR" SECRET-VALUE-123 && r=1 || r=0
 res NFR-002 "a failed mcp call does not print the secret value" "$r"
 printf 'file\n' >"$E/binfile"
@@ -894,9 +968,68 @@ tool sync l1
 rs FR-031 "a symbolic link is replaced without a backup (nothing printed)"
 tool add l2 --no-login
 tool sync l2
-bd=$(find "$ROOT/l2/.claude-profile/backup" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)
-[ "$RC" -eq 0 ] && [ -n "$bd" ] && [ "$(ls -A "$bd")" = plugins ] && [ -d "$ROOT/l2/plugins" ] && [ ! -L "$ROOT/l2/plugins" ] && [ -L "$ROOT/l2/settings.json" ]
-rs FR-031 "link-mode sync: links replaced without backup; the plugins directory is backed up"
+[ "$RC" -eq 0 ] && [ ! -e "$ROOT/l2/.claude-profile/backup" ] && [ -d "$ROOT/l2/plugins" ] && [ ! -L "$ROOT/l2/plugins" ] && [ -L "$ROOT/l2/settings.json" ]
+rs FR-031 "link-mode sync without --plugins: links replaced without backup, plugins untouched, no backup"
+tool sync l2 --plugins
+bd=$(find "$ROOT/l2/.claude-profile/backup" -mindepth 2 -maxdepth 2 -name plugins 2>/dev/null | head -1)
+bd=${bd%/plugins}
+[ "$RC" -eq 0 ] && [ -n "$bd" ] && [ "$(ls -A "$bd")" = plugins ] && [ -d "$ROOT/l2/plugins" ] && [ ! -L "$ROOT/l2/plugins" ]
+rs FR-031 "sync --plugins: the old plugins directory is in the backup"
+
+# ============================================================== FR-033
+
+newenv
+mkbase
+tool add g1 --copy --no-login
+printf 'profile-only\n' >"$ROOT/g1/plugins/local.txt"
+printf 'changed\n' >"$BASE/plugins/cache/p1/file.txt"
+printf 'new\n' >"$BASE/plugins/cache/p1/new.txt"
+plug_before=$(tree_sum "$ROOT/g1/plugins")
+tool sync g1
+[ "$RC" -eq 0 ] && [ "$plug_before" = "$(tree_sum "$ROOT/g1/plugins")" ] && [ -z "$(find "$ROOT/g1/.claude-profile/backup" -name plugins 2>/dev/null)" ] && [ -f "$ROOT/g1/plugins/local.txt" ]
+rs FR-033 "without --plugins: the plugins entry is unchanged and there is no backup of it"
+tool sync g1 --plugins
+bd=$(find "$ROOT/g1/.claude-profile/backup" -mindepth 2 -maxdepth 2 -name plugins 2>/dev/null | head -1)
+bd=${bd%/plugins}
+[ "$RC" -eq 0 ] && [ -n "$bd" ] && [ -f "$bd/plugins/local.txt" ] && [ ! -e "$ROOT/g1/plugins/local.txt" ] && [ "$(cat "$ROOT/g1/plugins/cache/p1/file.txt")" = changed ] && [ -f "$ROOT/g1/plugins/cache/p1/new.txt" ]
+rs FR-033 "with --plugins: FR-015 is applied and the old directory is in the backup"
+[ ! -e "$ROOT/g1/plugins/synced" ] && [ "$(jq -r '.plugins["p1@m"][0].installPath' "$ROOT/g1/plugins/installed_plugins.json")" = "$ROOT/g1/plugins/cache/p1" ]
+rs FR-033 "with --plugins: synced removed and paths replaced"
+snap1=$(tree_sum "$E")
+tool sync g1 --plugins --except plugins
+r1=$RC
+tool sync g1 --except skills,plugins --plugins
+[ "$r1" -eq 2 ] && [ "$RC" -eq 2 ] && [ "$snap1" = "$(tree_sum "$E")" ]
+rs FR-033 "--plugins with --except naming plugins: status 2, nothing changed"
+tool sync g1 --plugins --except skills
+[ "$RC" -eq 0 ]
+rs FR-033 "--plugins with --except that does not name plugins is accepted"
+newenv
+mkbase
+tool add g2 --except plugins --no-login
+[ ! -e "$ROOT/g2/plugins" ] && [ "$(mget "$ROOT/g2/.claude-profile/meta" except)" = plugins ]
+rs FR-033 "setup: profile made with --except plugins"
+tool sync g2
+[ "$RC" -eq 0 ] && [ ! -e "$ROOT/g2/plugins" ] && [ "$(mget "$ROOT/g2/.claude-profile/meta" except)" = plugins ]
+rs FR-033 "without --plugins and plugins in the metadata exclusions: plugins stays absent, exclusions unchanged"
+tool sync g2 --plugins
+[ "$RC" -eq 0 ] && [ -d "$ROOT/g2/plugins" ] && [ ! -L "$ROOT/g2/plugins" ] && grep -q '^except=$' "$ROOT/g2/.claude-profile/meta"
+rs FR-033 "--plugins with plugins in the metadata exclusions: FR-015 applied, plugins removed from the metadata"
+tool add g3 --except skills,plugins,rules --no-login
+tool sync g3 --plugins
+[ "$RC" -eq 0 ] && [ -d "$ROOT/g3/plugins" ] && [ "$(mget "$ROOT/g3/.claude-profile/meta" except)" = "skills,rules" ]
+rs FR-033 "only plugins is removed from the metadata exclusions"
+tool add g4 --no-login
+tool sync --plugins
+[ "$RC" -eq 2 ]
+rs FR-033 "sync --plugins without a name is a usage error"
+tool add g5 --empty --no-login
+tool sync g5 --plugins
+[ "$RC" -eq 2 ]
+rs FR-033 "sync --plugins in empty mode still gives status 2"
+tool help
+has "$OUT" "--plugins" && has "$OUT" "--except none"
+rs FR-033 "the usage text names --plugins and --except none"
 
 # ============================================================== FR-040 FR-041
 
@@ -1057,6 +1190,30 @@ rs FR-052 "an absolute path as the name is refused"
 tool remove c --yes
 [ "$RC" -eq 0 ] && [ ! -e "$ROOT/c" ]
 rs FR-052 "a direct child of the profile root is removed"
+
+# FR-052 (round 2): no metadata file
+newenv
+mkbase
+mkdir -p "$ROOT/nometa/sub"
+printf 'data\n' >"$ROOT/nometa/sub/f"
+mkdir -p "$BIN"
+printf '#!/bin/sh\n# claude-profile launcher\nexec claude "$@"\n' >"$BIN/claude-nometa"
+: >"$STUB_LOG"
+snap1=$(tree_sum "$E")
+tool remove nometa --yes
+[ "$RC" -eq 1 ] && [ -n "$ERR" ] && [ -d "$ROOT/nometa" ] && [ -f "$BIN/claude-nometa" ] && [ -z "$(calls)" ] && [ "$snap1" = "$(tree_sum "$E")" ]
+rs FR-052 "a directory without .claude-profile/meta: status 1, directory and launcher stay, no claude call"
+tool_in "nometa" remove nometa
+[ "$RC" -eq 1 ] && [ -d "$ROOT/nometa" ] && [ -z "$(calls)" ] && ! has "$OUT" "Type the profile name"
+rs FR-052 "the metadata check comes before the confirmation prompt and before auth logout"
+mkdir -p "$ROOT/nometa2/.claude-profile/meta"
+tool remove nometa2 --yes
+[ "$RC" -eq 1 ] && [ -d "$ROOT/nometa2" ]
+rs FR-052 "a meta that is a directory, not a regular file, is refused"
+tool add withmeta --no-login
+tool remove withmeta --yes
+[ "$RC" -eq 0 ] && [ ! -e "$ROOT/withmeta" ]
+rs FR-052 "a directory with the metadata file is removed"
 
 # ============================================================== FR-060
 

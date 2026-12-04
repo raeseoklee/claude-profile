@@ -346,7 +346,7 @@ If the metadata file is absent, the tool shall print the reason, change nothing,
 **NFR-006 Copy time.**
 When the source and the profile root are on the same APFS volume, `add --copy --no-login` shall complete in 30 seconds or less for a `plugins` directory of 1.1 GB.
 
-> Measured on 2026-12-05: a clone copy of 1.1 GB took 3.9 seconds.
+> Measured on 2026-12-05: a clone copy of 1.1 GB took 3.9 seconds. `add --copy --no-login` with the real base directory took 14 seconds. The used space of the volume increased by 9 MB.
 
 ### 3.3 Usability requirements
 
@@ -460,10 +460,10 @@ The design uses these behaviours of Claude Code. "Measured" means a test on 2026
 
 | ID | Behaviour | Basis |
 |---|---|---|
-| A1 | Each configuration directory has its own login. On macOS, the Keychain entry is keyed to the directory. | Documented (R2). Measured: a new directory reports `loggedIn: false` while the base directory stays signed in. |
+| A1 | Each configuration directory has its own login. On macOS, the Keychain entry is keyed to the directory. | Documented (R2). Measured: a new directory reports `loggedIn: false` while the base directory stays signed in. After `claude auth logout` for a profile directory, the base directory stays signed in. |
 | A2 | `.claude.json` is inside the directory when `CLAUDE_CONFIG_DIR` is set. | Documented (R3). Measured. |
 | A3 | A write to a `settings.json` that is one symbolic link to a real file keeps the link and changes the real file. | Not documented. Measured with `claude plugin disable`. A chain of two links loses the middle link (R7). |
-| A4 | A `plugins` directory that is copied without `synced`, with the paths replaced, shows all plugins. | Not documented. Measured: 24 enabled plugins, no error. |
+| A4 | A `plugins` directory that is copied without `synced`, with the paths replaced, shows the plugins that come from marketplaces. | Not documented. Measured in a profile that was not signed in: 26 of the 31 plugins of the base directory are present with the same status, and there is no error. The 5 absent plugins are 3 plugins of the type `@synced` and 2 plugins of the type `@builtin`. The cause for the 2 `@builtin` plugins is not verified. |
 | A5 | `claude auth status --json` gives `loggedIn`, `email`, `subscriptionType`. The exit status is 1 when the directory is not signed in. | Documented in part (R2). Measured. |
 | A6 | `claude mcp add-json --scope user <name> -` reads the definition from standard input. Claude Code refuses this inside a Claude Code session. | Documented (R6) for the command. The refusal is measured. The successful call outside a session is not measured. |
 | A7 | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`, and `CLAUDE_CODE_OAUTH_TOKEN` have priority over the stored login. | Documented (R2). |

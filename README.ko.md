@@ -70,7 +70,7 @@ claude-profile list          # 모든 프로필과 로그인된 계정을 보여
 
 설정으로 취급하는 항목은 `settings.json`, `CLAUDE.md`, `keybindings.json`, `commands`, `skills`, `agents`, `output-styles`, `rules`, `workflows`, `themes`다.
 
-`plugins`는 링크하지 않고 항상 복사한다. 복사본에는 `plugins/synced`가 없다. 이 디렉터리는 claude.ai 계정 하나에 속하기 때문이다. 같은 APFS 볼륨에서는 복제 복사가 된다. 1.1 GB에 3.9초가 걸렸고 디스크 공간을 거의 더 쓰지 않는다.
+`plugins`는 링크하지 않고 항상 복사한다. 복사본에는 `plugins/synced`가 없다. 이 디렉터리는 claude.ai 계정 하나에 속하기 때문이다. 마켓플레이스에서 온 플러그인은 상태가 그대로다. 같은 APFS 볼륨에서는 복제 복사가 된다. 1.1 GB에 3.9초가 걸렸고 디스크 공간을 거의 더 쓰지 않는다.
 
 ## 분리되는 것
 

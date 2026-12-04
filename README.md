@@ -70,7 +70,7 @@ Options of `add`:
 
 These items are settings: `settings.json`, `CLAUDE.md`, `keybindings.json`, `commands`, `skills`, `agents`, `output-styles`, `rules`, `workflows`, `themes`.
 
-`plugins` is always copied, not linked. The copy does not include `plugins/synced`, because that directory belongs to one claude.ai account. On the same APFS volume the copy is a clone: 1.1 GB took 3.9 seconds and uses almost no additional disk space.
+`plugins` is always copied, not linked. The copy does not include `plugins/synced`, because that directory belongs to one claude.ai account. Plugins that come from marketplaces keep their status. On the same APFS volume the copy is a clone: 1.1 GB took 3.9 seconds and uses almost no additional disk space.
 
 ## What stays separate
 
