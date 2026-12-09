@@ -5,6 +5,8 @@ Each account gets its own configuration directory and its own command, for examp
 
 Korean version: [README.ko.md](README.ko.md)
 
+> This is an unofficial community tool. It is not made, supported, or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
+
 Claude Code keeps one login per configuration directory. The official method for several accounts is the `CLAUDE_CONFIG_DIR` environment variable ([Claude Code documentation](https://code.claude.com/docs/en/authentication)). This tool does the setup steps for you: it makes the directory, shares or clones your settings, makes the command, and starts the sign-in.
 
 ## Requirements
@@ -157,3 +159,7 @@ The Windows version is tested with `pwsh` on macOS (`pwsh -NoProfile -File tests
 ## Documents
 
 - [Requirements specification](docs/requirements.md) ([Korean](docs/requirements.ko.md))
+
+## License
+
+[MIT](LICENSE)

@@ -5,6 +5,8 @@
 
 영어판: [README.md](README.md)
 
+> 이 도구는 비공식 커뮤니티 도구다. Anthropic이 만들거나 지원하거나 보증하지 않는다. Claude와 Claude Code는 Anthropic의 상표다.
+
 Claude Code는 설정 디렉터리 하나에 로그인 하나를 보관한다. 계정을 여러 개 쓰는 공식 방법은 `CLAUDE_CONFIG_DIR` 환경 변수다([Claude Code 문서](https://code.claude.com/docs/en/authentication)). 이 도구는 준비 단계를 대신 처리한다. 디렉터리를 만들고, 설정을 공유하거나 복제하고, 명령을 만들고, 로그인을 시작한다.
 
 ## 요구 사항
@@ -157,3 +159,7 @@ macOS, 리눅스와 다른 점:
 ## 문서
 
 - [요구사항 명세서](docs/requirements.ko.md) ([영어판](docs/requirements.md))
+
+## 라이선스
+
+[MIT](LICENSE)
