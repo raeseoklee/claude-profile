@@ -9,9 +9,13 @@ Claude Code keeps one login per configuration directory. The official method for
 
 ## Requirements
 
-- macOS 15, or Linux with Bash 4+ and GNU coreutils (Windows: see [Windows](#windows))
-- Claude Code 2.1.336 or later (`claude` on `PATH`)
-- `jq` (macOS 15 supplies `/usr/bin/jq`; on Linux install it, for example `sudo apt install jq`)
+All systems: Claude Code 2.1.336 or later (`claude` on `PATH`).
+
+| System | Requirements |
+|---|---|
+| macOS | macOS 15. It supplies Bash 3.2 and `/usr/bin/jq`. |
+| Linux | Bash 4 or later, GNU coreutils, `jq` 1.6 or later (for example `sudo apt install jq`) |
+| Windows | Windows PowerShell 5.1 (part of Windows 10 and 11) or PowerShell 7. No `jq`. Link mode for files needs Developer Mode or administrator rights. See [Windows](#windows) for the installation. |
 
 ## Install
 

@@ -9,9 +9,13 @@ Claude Code는 설정 디렉터리 하나에 로그인 하나를 보관한다. �
 
 ## 요구 사항
 
-- macOS 15, 또는 Bash 4 이상과 GNU coreutils가 있는 리눅스(윈도우는 [윈도우](#윈도우) 참고)
-- Claude Code 2.1.336 이상(`PATH`에 `claude`가 있어야 한다)
-- `jq`(macOS 15에는 `/usr/bin/jq`가 들어 있다. 리눅스에서는 설치한다. 예: `sudo apt install jq`)
+모든 시스템: Claude Code 2.1.336 이상(`PATH`에 `claude`가 있어야 한다).
+
+| 시스템 | 요구 사항 |
+|---|---|
+| macOS | macOS 15. Bash 3.2와 `/usr/bin/jq`가 들어 있다. |
+| 리눅스 | Bash 4 이상, GNU coreutils, `jq` 1.6 이상(예: `sudo apt install jq`) |
+| 윈도우 | Windows PowerShell 5.1(Windows 10, 11에 들어 있다) 또는 PowerShell 7. `jq`는 필요 없다. 파일의 link 모드에는 개발자 모드나 관리자 권한이 필요하다. 설치는 [윈도우](#윈도우)를 참고한다. |
 
 ## 설치
 
