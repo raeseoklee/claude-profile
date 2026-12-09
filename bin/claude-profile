@@ -1,6 +1,7 @@
 #!/bin/bash
 # claude-profile - keep several Claude Code accounts on one Mac.
-# Requirements: docs/requirements.md (IEEE 29148 SRS). Runs with macOS /bin/bash 3.2.
+# Requirements: docs/requirements.md (IEEE 29148 SRS). Runs with macOS /bin/bash 3.2
+# and with Bash on Linux (GNU coreutils).
 
 set -u
 LC_COLLATE=C
@@ -45,6 +46,8 @@ Commands:
                          Start Claude Code with a profile
   path <name>            Print the configuration directory of a profile
   remove <name> [--yes]  Delete a profile and its launcher
+  menu                   Ask for a command and its values step by step.
+                         Without a command, a terminal starts the menu
   help, --help, -h       Show this usage
   version, --version     Show the version
 
@@ -325,13 +328,41 @@ now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # ------------------------------------------------------------- copy and apply
 
-# copy_item <src> <dst>: clone copy first, ordinary copy when the clone fails (FR-013)
+# copy_item <src> <dst>: clone copy first, ordinary copy when the clone fails (FR-013).
+# macOS clones with cp -c (APFS); Linux with cp --reflink=always (Btrfs, XFS).
 copy_item() {
-  if cp -RcH -- "$1" "$2" 2>/dev/null; then
+  local clone=-c
+  if [ "$(uname -s 2>/dev/null)" != Darwin ]; then
+    clone=--reflink=always
+  fi
+  if cp -RH "$clone" -- "$1" "$2" 2>/dev/null; then
     return 0
   fi
   rm -rf -- "$2"
   cp -RH -- "$1" "$2"
+}
+
+# real_path <path>: the path with all links resolved
+real_path() {
+  local p f n i=0 d
+  for p in /bin/realpath /usr/bin/realpath; do
+    if [ -x "$p" ]; then
+      "$p" "$1"
+      return
+    fi
+  done
+  f=$1
+  while [ -L "$f" ]; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || return 1
+    n=$(readlink "$f") || return 1
+    case $n in
+      /*) f=$n ;;
+      *) f="$(dirname "$f")/$n" ;;
+    esac
+  done
+  d=$(cd -P "$(dirname "$f")" && pwd -P) || return 1
+  printf '%s/%s\n' "${d%/}" "$(basename "$f")"
 }
 
 BACKUP_DIR=""
@@ -390,7 +421,7 @@ apply_items() {
     [ -e "$src/$item" ] || continue
     prepare_replace "$dst" "$dst/$item" || { err "could not replace $item"; return 1; }
     if [ "$mode" = link ]; then
-      target=$(/bin/realpath "$src/$item") || { err "could not resolve $src/$item"; return 1; }
+      target=$(real_path "$src/$item") || { err "could not resolve $src/$item"; return 1; }
       ln -s -- "$target" "$dst/$item" || { err "could not link $item"; return 1; }
     else
       copy_item "$src/$item" "$dst/$item" || { err "could not copy $item"; return 1; }
@@ -935,10 +966,268 @@ cmd_remove() {
   exit 0
 }
 
+# --------------------------------------------------------------------- menu
+
+# The menu (FR-061) asks for each value step by step and then runs the
+# command with the values that the user gave. Each command runs in a subshell,
+# because the commands end with exit.
+
+# menu_read <prompt>: one line of the user in MENU_IN; status 1 at end of input
+menu_read() {
+  printf '%s' "$1"
+  MENU_IN=""
+  if ! IFS= read -r MENU_IN; then
+    printf '\n'
+    return 1
+  fi
+  return 0
+}
+
+# menu_ask <prompt> <default>: the answer in MENU_IN (the default for an empty line)
+menu_ask() {
+  local p=$1
+  if [ -n "$2" ]; then
+    p="$1 [$2]"
+  fi
+  menu_read "$p: " || return 1
+  if [ -z "$MENU_IN" ]; then
+    MENU_IN=$2
+  fi
+  return 0
+}
+
+# menu_yes <question> <default y|n>: status 0 for yes; status 2 at end of input
+menu_yes() {
+  local hint="y/N"
+  [ "$2" = y ] && hint="Y/n"
+  while :; do
+    menu_read "$1 ($hint): " || return 2
+    case $MENU_IN in
+      "") [ "$2" = y ] && return 0 || return 1 ;;
+      y | Y | yes | YES | Yes) return 0 ;;
+      n | N | no | NO | No) return 1 ;;
+    esac
+    info "Answer y or n."
+  done
+}
+
+# menu_choose <question> <choice>...: the number of the choice in MENU_PICK
+menu_choose() {
+  local q=$1 i n c
+  shift
+  n=$#
+  info "$q"
+  i=1
+  for c in "$@"; do
+    printf '  %d) %s\n' "$i" "$c"
+    i=$((i + 1))
+  done
+  while :; do
+    menu_read "Choose 1-$n: " || return 1
+    case $MENU_IN in
+      "" | *[!0-9]*) ;;
+      *)
+        if [ "$MENU_IN" -ge 1 ] && [ "$MENU_IN" -le "$n" ]; then
+          MENU_PICK=$MENU_IN
+          return 0
+        fi
+        ;;
+    esac
+    info "Give a number from 1 to $n."
+  done
+}
+
+# Names of the existing profiles in MENU_NAMES (same rule as list).
+menu_profiles() {
+  local d name
+  MENU_NAMES=()
+  for d in "$PROFILE_ROOT"/*/; do
+    [ -d "$d" ] || continue
+    name=${d%/}
+    name=${name##*/}
+    valid_name "$name" || continue
+    [ "$name" != profile ] || continue
+    MENU_NAMES+=("$name")
+  done
+}
+
+# menu_pick_profile <question> <with default 0|1>: the name in MENU_NAME
+menu_pick_profile() {
+  local -a names=()
+  menu_profiles
+  if [ "$2" = 1 ]; then
+    names=(default)
+  fi
+  if [ "${#MENU_NAMES[@]}" -gt 0 ]; then
+    names+=("${MENU_NAMES[@]}")
+  fi
+  if [ "${#names[@]}" -eq 0 ]; then
+    info "There is no profile yet. Add one first."
+    return 1
+  fi
+  menu_choose "$1" "${names[@]}" || return 1
+  MENU_NAME=${names[$((MENU_PICK - 1))]}
+  return 0
+}
+
+# menu_confirm_run <args...>: show the command, ask, and run it in a subshell
+menu_confirm_run() {
+  local shown="$PROG" a r
+  for a in "$@"; do
+    case $a in
+      "" | *[!A-Za-z0-9_.,@/:=+-]*) shown="$shown $(sh_quote "$a")" ;;
+      *) shown="$shown $a" ;;
+    esac
+  done
+  info ""
+  info "Command: $shown"
+  menu_yes "Run it?" y
+  r=$?
+  [ "$r" = 2 ] && return 1
+  if [ "$r" = 1 ]; then
+    info "Cancelled."
+    return 0
+  fi
+  (main "$@")
+  return 0
+}
+
+menu_add() {
+  local name mode from exc="" it bad
+  local -a args
+  while :; do
+    menu_ask "New profile name (a-z, 0-9, '_', '-'; empty line cancels)" "" || return 1
+    name=$MENU_IN
+    if [ -z "$name" ]; then
+      info "Cancelled."
+      return 0
+    fi
+    if ! valid_name "$name" || [ "$name" = default ] || [ "$name" = profile ]; then
+      info "Invalid name. Use 1 to 32 characters of a-z, 0-9, '_' and '-'. 'default' and 'profile' are not allowed."
+    elif [ -e "$(profile_dir "$name")" ] || [ -L "$(profile_dir "$name")" ]; then
+      info "Profile '$name' already exists."
+    else
+      break
+    fi
+  done
+  args=(add "$name")
+
+  menu_choose "How does the profile get its settings?" \
+    "link  - share the settings of a source (a change shows in both)" \
+    "copy  - copy the settings of a source (independent)" \
+    "empty - start without settings" || return 1
+  case $MENU_PICK in
+    1) mode="link" ;;
+    2) mode="copy" ;;
+    3) mode="empty" ;;
+  esac
+  args+=("--$mode")
+
+  if [ "$mode" != empty ]; then
+    menu_pick_profile "Source of the settings:" 1 || return 1
+    from=$MENU_NAME
+    if [ "$from" != default ]; then
+      args+=(--from "$from")
+    fi
+    info "Setting items: ${SETTING_ITEMS[*]} plugins"
+    while :; do
+      menu_ask "Items to leave out, separated by commas (empty line: none)" "" || return 1
+      exc=${MENU_IN// /}
+      [ -n "$exc" ] || break
+      bad=""
+      local -a items=()
+      IFS=, read -r -a items <<<"$exc"
+      for it in ${items[@]+"${items[@]}"}; do
+        if [ -z "$it" ] || { [ "$it" != plugins ] && ! is_setting_item "$it"; }; then
+          bad="$bad '$it'"
+        fi
+      done
+      case $exc in ,* | *, | *,,*) bad="$bad (empty item)" ;; esac
+      [ -n "$bad" ] || break
+      info "Unknown item:$bad"
+    done
+    if [ -n "$exc" ]; then
+      args+=(--except "$exc")
+    fi
+    menu_yes "Add the MCP servers of the source too?" n
+    case $? in
+      0) args+=(--with-mcp) ;;
+      2) return 1 ;;
+    esac
+  fi
+
+  menu_yes "Sign in now?" y
+  case $? in
+    0)
+      menu_ask "Email address for the sign-in (empty line: choose in the browser)" "" || return 1
+      if [ -n "$MENU_IN" ]; then
+        args+=(--email "$MENU_IN")
+      fi
+      ;;
+    1) args+=(--no-login) ;;
+    2) return 1 ;;
+  esac
+  menu_confirm_run "${args[@]}"
+}
+
+menu_sync() {
+  local name mode
+  local -a args
+  menu_pick_profile "Profile to sync:" 0 || return 1
+  name=$MENU_NAME
+  args=(sync "$name")
+  mode=$(meta_get "$(profile_dir "$name")" mode) || mode=""
+  [ -n "$mode" ] || mode="?"
+  menu_choose "Mode (now: $mode):" "keep the mode" "link" "copy" || return 1
+  case $MENU_PICK in
+    2) args+=(--link) ;;
+    3) args+=(--copy) ;;
+  esac
+  menu_yes "Copy the plugins directory again too?" n
+  case $? in
+    0) args+=(--plugins) ;;
+    2) return 1 ;;
+  esac
+  menu_confirm_run "${args[@]}"
+}
+
+cmd_menu() {
+  [ $# -eq 0 ] || usage_err "menu takes no arguments"
+  need_programs
+  init_paths
+  while :; do
+    info ""
+    menu_choose "$PROG $VERSION - what do you want to do?" \
+      "List the profiles" \
+      "Add a profile" \
+      "Sync the settings of a profile" \
+      "Sign in" \
+      "Sign out" \
+      "Start Claude Code with a profile" \
+      "Show the configuration directory" \
+      "Remove a profile" \
+      "Quit" || exit 0
+    case $MENU_PICK in
+      1) (main list) ;;
+      2) menu_add || exit 0 ;;
+      3) menu_sync || exit 0 ;;
+      4) menu_pick_profile "Profile to sign in:" 1 && (main login "$MENU_NAME") ;;
+      5) menu_pick_profile "Profile to sign out:" 1 && (main logout "$MENU_NAME") ;;
+      6) menu_pick_profile "Profile to start:" 1 && (main run "$MENU_NAME") ;;
+      7) menu_pick_profile "Profile:" 1 && (main path "$MENU_NAME") ;;
+      8) menu_pick_profile "Profile to remove:" 0 && (main remove "$MENU_NAME") ;;
+      9) exit 0 ;;
+    esac
+  done
+}
+
 # --------------------------------------------------------------------- main
 
 main() {
   if [ $# -eq 0 ]; then
+    if [ -t 0 ] && [ -t 1 ]; then
+      cmd_menu
+    fi
     usage >&2
     exit 2
   fi
@@ -963,6 +1252,7 @@ main() {
     run) cmd_run "$@" ;;
     path) cmd_path "$@" ;;
     remove) cmd_remove "$@" ;;
+    menu) cmd_menu "$@" ;;
     *) usage_err "unknown command: $cmd" ;;
   esac
 }

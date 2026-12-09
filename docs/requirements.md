@@ -13,7 +13,7 @@
 ### 1.1 Purpose
 
 This document specifies the requirements for `claude-profile`.
-`claude-profile` is a command-line tool that lets one person stay signed in to several Claude Code accounts on one Mac.
+`claude-profile` is a command-line tool that lets one person stay signed in to several Claude Code accounts on one computer with macOS or Linux. A PowerShell implementation for Windows is described in section 3.8.
 The readers are the owner of the tool and the persons who implement, test, or change it.
 
 ### 1.2 Scope
@@ -69,7 +69,7 @@ user ──> claude-profile ──> claude (with CLAUDE_CONFIG_DIR=<profile dire
 
 #### 1.3.3 User characteristics
 
-The user is a developer who uses Claude Code in a terminal on macOS.
+The user is a developer who uses Claude Code in a terminal on macOS or Linux.
 The user knows shell commands. The user does not need to know the internal layout of the configuration directory.
 
 #### 1.3.4 Limitations
@@ -194,7 +194,7 @@ The link target shall be the absolute real path of the source item, with all sym
 With `--copy`, for each setting item that exists in the source, the tool shall create an independent copy in the profile directory.
 If the source item is a symbolic link, the tool shall copy the file or directory that the link points to.
 A symbolic link inside a source directory shall stay a symbolic link in the copy.
-The tool shall first request an APFS clone copy (`cp -c`). If the clone copy fails, the tool shall delete the incomplete copy and make an ordinary copy.
+The tool shall first request a clone copy: `cp -c` on macOS (APFS), `cp --reflink=always` on Linux (for example Btrfs, XFS). If the clone copy fails, the tool shall delete the incomplete copy and make an ordinary copy.
 
 > Rationale: `cp -c` fails with "Cross-device link" when the source and the destination are on different volumes. Measured on 2026-12-05.
 
@@ -326,7 +326,7 @@ The tool shall continue only if the line is equal to the profile name. If not, t
 2. Delete the launcher, if it is a launcher of this tool (FR-020).
 3. Delete the profile directory.
 
-> Rationale: The sign-out removes the stored login of the profile from the macOS Keychain through Claude Code.
+> Rationale: The sign-out removes the stored login of the profile through Claude Code: the macOS Keychain entry, or on Linux the credentials file in the configuration directory.
 
 **FR-052 Deletion safety.**
 `remove` shall delete only a directory that is a direct child of the profile root and that contains the metadata file of FR-024.
@@ -339,7 +339,15 @@ If the metadata file is absent, the tool shall print the reason, change nothing,
 **FR-060 Help and version.**
 `claude-profile help`, `claude-profile --help`, and `claude-profile -h` shall print the usage on standard output and exit with status 0.
 `claude-profile version` and `claude-profile --version` shall print the tool version on standard output and exit with status 0.
-`claude-profile` without a command shall print the usage on standard error and exit with status 2.
+`claude-profile` without a command shall start the menu of FR-061 if standard input and standard output are terminals. If not, it shall print the usage on standard error and exit with status 2.
+
+**FR-061 Menu.**
+`claude-profile menu` shall ask for a command and then for each value of that command, step by step: for `add` the name, the mode, the source, the exclusions, the MCP servers, the sign-in and the email address; for `sync` the profile, the mode and the plugin item; for the other commands the profile.
+- The tool shall check each answer and ask again after an invalid answer.
+- A profile shall be chosen from a numbered list of the existing profiles. The tool shall not choose a profile without an answer of the user (NFR-009).
+- Before `add` and `sync`, the tool shall show the complete command and run it only after a confirmation.
+- The command shall behave as if the user typed it (FR-010 to FR-052). The confirmation of `remove` (FR-050) stays.
+- At the end of standard input, the menu shall exit with status 0. `menu` with an argument is a usage error.
 
 ### 3.2 Performance requirements
 
@@ -369,6 +377,7 @@ Not applicable. The tool stores only the metadata file of FR-024.
 
 **NFR-001 Platform.**
 The tool shall operate on macOS 15 with the programs that macOS supplies (`/bin/bash` 3.2, `/usr/bin/jq`, `/bin/realpath`, `cp`) and with Claude Code 2.1.336 or later.
+The tool shall also operate on Linux with Bash 4 or later, GNU coreutils, and `jq` 1.6 or later. If `realpath` is absent, the tool shall resolve links with `readlink`.
 Operation on Linux and on WSL is not a requirement.
 
 **NFR-007 Implementation.**
@@ -401,6 +410,7 @@ With the three environment variables of FR-002 and a replacement `claude` progra
 
 - The project gives a test script `tests/run-tests.sh`. The script uses a temporary directory and a replacement `claude` program.
 - `README.md` and `README.ko.md` give the installation and the usage.
+- `bin/claude-profile.ps1` implements this specification for Windows PowerShell 5.1 and PowerShell 7, with these differences: the launcher is `claude-<name>.cmd` with the marker line `rem claude-profile launcher` (FR-020); `jq` is not required (FR-005); in link mode a directory becomes a junction if a symbolic link is not allowed, and a file needs a symbolic link (Developer Mode or administrator rights), else `add` fails and FR-023 applies (FR-012); the copy has no clone step (FR-013); the file modes of NFR-005 do not apply. Its tests are `tests/run-tests.ps1`. It is tested with PowerShell 7 on macOS only; the behaviour on Windows is not yet demonstrated.
 
 ## 4. Verification
 
@@ -441,7 +451,8 @@ Methods: **T** = automated test with `tests/run-tests.sh`. **D** = demonstration
 | FR-051 | T | `auth logout` is called first; a failed sign-out does not stop the removal; a foreign launcher stays |
 | FR-052 | T | The source files stay after the removal of a link-mode profile; `default` is refused; a directory without the metadata file is refused and stays |
 | FR-060 | T | Output and status of each form |
-| NFR-001 | D | Demonstration on macOS 15.7.4 with Claude Code 2.1.336 |
+| FR-061 | T | Scripted answers on standard input: invalid answers are asked again; the shown command and the resulting profile; no change without the confirmation; the chosen profile reaches the replacement `claude`; the confirmation of `remove` stays |
+| NFR-001 | T, D | Demonstration on macOS 15.7.4 with Claude Code 2.1.336. T: the tests pass on Ubuntu 24.04, Debian 12 and Fedora 41 (containers). D: on Ubuntu 24.04 with Claude Code 2.1.340, `add` (link, copy), `list`, `run`, `remove` |
 | NFR-002 | I, T | No `security` command and no `.credentials.json` in the script; a secret value of a test server definition is absent from the output |
 | NFR-003 | T | Checksums of the source before and after `add`, `sync`, `remove` |
 | NFR-004 | I, T | No startup file below the test `HOME` after all tests |
@@ -460,7 +471,7 @@ The design uses these behaviours of Claude Code. "Measured" means a test on 2026
 
 | ID | Behaviour | Basis |
 |---|---|---|
-| A1 | Each configuration directory has its own login. On macOS, the Keychain entry is keyed to the directory. | Documented (R2). Measured: a new directory reports `loggedIn: false` while the base directory stays signed in. After `claude auth logout` for a profile directory, the base directory stays signed in. |
+| A1 | Each configuration directory has its own login. On macOS, the Keychain entry is keyed to the directory. On Linux, the login is the file `.credentials.json` in the directory. | Documented (R2). Measured: a new directory reports `loggedIn: false` while the base directory stays signed in. After `claude auth logout` for a profile directory, the base directory stays signed in. |
 | A2 | `.claude.json` is inside the directory when `CLAUDE_CONFIG_DIR` is set. | Documented (R3). Measured. |
 | A3 | A write to a `settings.json` that is one symbolic link to a real file keeps the link and changes the real file. | Not documented. Measured with `claude plugin disable`. A chain of two links loses the middle link (R7). |
 | A4 | A `plugins` directory that is copied without `synced`, with the paths replaced, shows the plugins that come from marketplaces. | Not documented. Measured in a profile that was not signed in: 26 of the 31 plugins of the base directory are present with the same status, and there is no error. The 5 absent plugins are 3 plugins of the type `@synced` and 2 plugins of the type `@builtin`. The cause for the 2 `@builtin` plugins is not verified. |

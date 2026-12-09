@@ -92,7 +92,7 @@ exit 0
 EOF
 chmod 0755 "$STUBBIN/claude"
 
-# A replacement cp: CP_MODE=clonefail fails when the options contain "c" and leaves
+# A replacement cp: CP_MODE=clonefail fails for a clone option (-c, --reflink) and leaves
 # an incomplete copy; CP_MODE=fail always fails.
 cat >"$CPWRAP/cp" <<'EOF'
 #!/bin/bash
@@ -101,6 +101,8 @@ clone=0
 for a in "$@"; do
   case $a in
     --) break ;;
+    --reflink*) clone=1 ;;
+    --*) ;;
     -*) case $a in *c*) clone=1 ;; esac ;;
   esac
 done
@@ -131,7 +133,7 @@ TB_BASE=$T/tb-base
 TB_NOCLAUDE=$T/tb-noclaude
 TB_NOJQ=$T/tb-nojq
 mkdir -p "$TB_BASE" "$TB_NOCLAUDE" "$TB_NOJQ"
-for c in mkdir chmod cp rm mv ln date env cat dirname basename sort ls grep sed awk readlink uname find; do
+for c in mkdir chmod cp rm mv ln date env cat dirname basename sort ls grep sed awk readlink uname find realpath; do
   p=$(PATH=$ORIG_PATH command -v "$c") && ln -s "$p" "$TB_BASE/$c"
   [ -e "$TB_BASE/$c" ] && { ln -s "$p" "$TB_NOCLAUDE/$c"; ln -s "$p" "$TB_NOJQ/$c"; }
 done
@@ -183,7 +185,16 @@ tool_in() { # <stdin text> <args...>
 calls() { grep '^CALL' "$STUB_LOG"; }
 env_lines() { grep '^ENV' "$STUB_LOG"; }
 mget() { sed -n "s/^$2=//p" "$1"; }
-mode_of() { stat -f %Lp "$1"; }
+mode_of() {
+  if [ "$(uname -s)" = Darwin ]; then
+    stat -f %Lp "$1"
+  else
+    stat -c %a "$1"
+  fi
+}
+rp() { # <path>: the path with all links resolved
+  if [ -x /bin/realpath ]; then /bin/realpath "$1"; else realpath "$1"; fi
+}
 
 tree_sum() { # <dir>
   (
@@ -582,7 +593,7 @@ tool add l1 --no-login
 r=0
 for item in settings.json CLAUDE.md keybindings.json commands skills; do
   tgt=$(readlink "$ROOT/l1/$item") || { r=1; continue; }
-  [ "$tgt" = "$(/bin/realpath "$BASE/$item")" ] || r=1
+  [ "$tgt" = "$(rp "$BASE/$item")" ] || r=1
   [ ! -L "$tgt" ] || r=1
 done
 res FR-012 "links point to real paths (links in the source are resolved, no chain)" "$r"
@@ -636,11 +647,11 @@ r=0
 [ -f "$ROOT/c3/settings.json" ] && [ ! -L "$ROOT/c3/settings.json" ] && [ -d "$ROOT/c3/skills/rs" ] || r=1
 [ "$(cat "$ROOT/c3/CLAUDE.md")" = "real claude md" ] || r=1
 find "$ROOT/c3" -name partial | grep -q . && r=1
-grep -q '^-RcH' "$CP_LOG" && grep -q '^-RH' "$CP_LOG" || r=1
+grep -qE '^-RH (-c|--reflink=always) ' "$CP_LOG" && grep -q '^-RH -- ' "$CP_LOG" || r=1
 res FR-013 "forced clone failure: incomplete copy deleted, ordinary copy made" "$r"
 first=$(head -1 "$CP_LOG")
-case $first in -RcH*) r=0 ;; *) r=1 ;; esac
-res FR-013 "the clone copy (cp -c) is tried first" "$r"
+case $first in "-RH -c "* | "-RH --reflink=always "*) r=0 ;; *) r=1 ;; esac
+res FR-013 "the clone copy (cp -c, cp --reflink=always) is tried first" "$r"
 
 newenv
 mkbase
@@ -729,7 +740,7 @@ mkbase
 tool add a --no-login
 tool add b --from a --no-login
 tgt=$(readlink "$ROOT/b/settings.json")
-[ "$RC" -eq 0 ] && [ "$tgt" = "$(/bin/realpath "$BASE/settings.json")" ] && [ "$(mget "$ROOT/b/.claude-profile/meta" source)" = a ]
+[ "$RC" -eq 0 ] && [ "$tgt" = "$(rp "$BASE/settings.json")" ] && [ "$(mget "$ROOT/b/.claude-profile/meta" source)" = a ]
 rs FR-016 "--from another profile, link mode (target is the real path of the final file)"
 [ -d "$ROOT/b/plugins" ] && jq -r '.plugins["p1@m"][0].installPath' "$ROOT/b/plugins/installed_plugins.json" | grep -qxF "$ROOT/b/plugins/cache/p1"
 rs FR-016 "plugins of the other profile are copied with paths of the new profile"
@@ -906,7 +917,7 @@ tool add s1 --no-login
 mkdir -p "$BASE/agents"
 printf 'agent\n' >"$BASE/agents/a.md"
 tool sync s1
-[ "$RC" -eq 0 ] && [ -L "$ROOT/s1/agents" ] && [ "$(readlink "$ROOT/s1/agents")" = "$(/bin/realpath "$BASE/agents")" ]
+[ "$RC" -eq 0 ] && [ -L "$ROOT/s1/agents" ] && [ "$(readlink "$ROOT/s1/agents")" = "$(rp "$BASE/agents")" ]
 rs FR-030 "a changed source is applied (new item linked)"
 [ "$(mget "$ROOT/s1/.claude-profile/meta" mode)" = link ]
 rs FR-030 "mode from the metadata when no option is given"
@@ -964,7 +975,7 @@ tool add l1 --except plugins --no-login
 rm -f "$ROOT/l1/settings.json"
 ln -s "$E/nowhere" "$ROOT/l1/settings.json"
 tool sync l1
-[ "$RC" -eq 0 ] && [ ! -e "$ROOT/l1/.claude-profile/backup" ] && [ "$(readlink "$ROOT/l1/settings.json")" = "$(/bin/realpath "$BASE/settings.json")" ] && ! has "$OUT" "backup"
+[ "$RC" -eq 0 ] && [ ! -e "$ROOT/l1/.claude-profile/backup" ] && [ "$(readlink "$ROOT/l1/settings.json")" = "$(rp "$BASE/settings.json")" ] && ! has "$OUT" "backup"
 rs FR-031 "a symbolic link is replaced without a backup (nothing printed)"
 tool add l2 --no-login
 tool sync l2
@@ -1233,6 +1244,38 @@ res FR-060 "version, --version: tool version on standard output, status 0" "$r"
 tool
 [ "$RC" -eq 2 ] && [ -z "$OUT" ] && has "$ERR" "Usage:"
 rs FR-060 "no command: usage on standard error, status 2"
+
+# ============================================================== FR-061
+
+newenv
+mkbase
+tool menu extra
+[ "$RC" -eq 2 ]
+rs FR-061 "menu with an argument: status 2"
+tool menu
+[ "$RC" -eq 0 ] && has "$OUT" "Add a profile" && [ ! -e "$ROOT" ]
+rs FR-061 "menu at end of input: status 0, nothing created"
+# add: invalid name, valid name, copy, source default, unknown item, items, no MCP, no sign-in, run; then quit
+tool_in "$(printf '%s\n' 2 'Bad!' m1 2 1 foo 'skills,plugins' n n y 9)" menu
+[ "$RC" -eq 0 ] && has "$OUT" "Invalid name" && has "$OUT" "Unknown item: 'foo'" \
+  && has "$OUT" "Command: claude-profile add m1 --copy --except skills,plugins --no-login" \
+  && [ "$(mget "$ROOT/m1/.claude-profile/meta" mode)" = copy ] \
+  && [ "$(mget "$ROOT/m1/.claude-profile/meta" except)" = "skills,plugins" ] \
+  && [ -x "$E/bin/claude-m1" ] && [ -z "$(calls)" ]
+rs FR-061 "menu add asks step by step and runs add with the given values"
+tool_in "$(printf '%s\n' 2 m2 1 1 '' n n n 9)" menu
+[ "$RC" -eq 0 ] && has "$OUT" "Cancelled." && [ ! -e "$ROOT/m2" ]
+rs FR-061 "menu add: answer n to the confirmation runs nothing"
+: >"$STUB_LOG"
+tool_in "$(printf '%s\n' 4 2 9)" menu
+[ "$RC" -eq 0 ] && [ "$(calls)" = "CALL [auth] [login]" ] && [ "$(env_lines)" = "ENV CLAUDE_CONFIG_DIR=$ROOT/m1" ]
+rs FR-061 "menu sign-in uses the profile that the user chose"
+tool_in "$(printf '%s\n' 7 1 9)" menu
+[ "$RC" -eq 0 ] && has "$OUT" "$BASE"
+rs FR-061 "menu path of default"
+tool_in "$(printf '%s\n' 8 1 wrong 9)" menu
+[ -d "$ROOT/m1" ]
+rs FR-061 "menu remove keeps the typed confirmation of remove"
 
 # ============================================================== NFR-003 (add, sync, remove together)
 

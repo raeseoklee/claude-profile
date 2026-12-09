@@ -1,6 +1,6 @@
 # claude-profile
 
-`claude-profile`은 Mac 한 대에서 Claude Code 계정 여러 개를 로그인된 채로 유지한다.
+`claude-profile`은 컴퓨터 한 대(macOS, 리눅스, 윈도우)에서 Claude Code 계정 여러 개를 로그인된 채로 유지한다.
 계정마다 설정 디렉터리와 전용 명령(예: `claude-work`)이 따로 생긴다.
 
 영어판: [README.md](README.md)
@@ -9,9 +9,9 @@ Claude Code는 설정 디렉터리 하나에 로그인 하나를 보관한다. �
 
 ## 요구 사항
 
-- macOS 15
+- macOS 15, 또는 Bash 4 이상과 GNU coreutils가 있는 리눅스(윈도우는 [윈도우](#윈도우) 참고)
 - Claude Code 2.1.336 이상(`PATH`에 `claude`가 있어야 한다)
-- `jq`(macOS 15에는 `/usr/bin/jq`가 들어 있다)
+- `jq`(macOS 15에는 `/usr/bin/jq`가 들어 있다. 리눅스에서는 설치한다. 예: `sudo apt install jq`)
 
 ## 설치
 
@@ -19,7 +19,7 @@ Claude Code는 설정 디렉터리 하나에 로그인 하나를 보관한다. �
 ln -s "$PWD/bin/claude-profile" ~/.local/bin/claude-profile
 ```
 
-`~/.local/bin`이 `PATH`에 있어야 한다.
+`~/.local/bin`이 `PATH`에 있어야 한다. 리눅스에서도 같은 명령을 쓴다.
 
 ## 빠른 시작
 
@@ -29,6 +29,8 @@ claude-work                  # 두 번째 계정으로 Claude Code를 시작한�
 claude                       # 첫 번째 계정은 전과 같다
 claude-profile list          # 모든 프로필과 로그인된 계정을 보여 준다
 ```
+
+터미널에서 명령 없이 `claude-profile`만 실행하면 메뉴가 나온다. 할 일, 프로필 이름, 모드, 원본 등을 한 단계씩 묻고, 실행 전에 만들어진 명령을 보여 준다.
 
 ## 명령
 
@@ -42,6 +44,7 @@ claude-profile list          # 모든 프로필과 로그인된 계정을 보여
 | `run <name> [인자]` | 런처 없이 프로필로 Claude Code를 시작한다 |
 | `path <name>` | 설정 디렉터리를 출력한다 |
 | `remove <name> [--yes]` | 로그아웃하고, 런처와 프로필을 삭제한다 |
+| `menu` | 명령과 값을 한 단계씩 묻는다(터미널에서 명령 없이 실행해도 같다) |
 | `help`, `version` | 사용법이나 버전을 보여 준다 |
 
 `add`의 옵션:
@@ -70,13 +73,13 @@ claude-profile list          # 모든 프로필과 로그인된 계정을 보여
 
 설정으로 취급하는 항목은 `settings.json`, `CLAUDE.md`, `keybindings.json`, `commands`, `skills`, `agents`, `output-styles`, `rules`, `workflows`, `themes`다.
 
-`plugins`는 링크하지 않고 항상 복사한다. 복사본에는 `plugins/synced`가 없다. 이 디렉터리는 claude.ai 계정 하나에 속하기 때문이다. 마켓플레이스에서 온 플러그인은 상태가 그대로다. 같은 APFS 볼륨에서는 복제 복사가 된다. 1.1 GB에 3.9초가 걸렸고 디스크 공간을 거의 더 쓰지 않는다.
+`plugins`는 링크하지 않고 항상 복사한다. 복사본에는 `plugins/synced`가 없다. 이 디렉터리는 claude.ai 계정 하나에 속하기 때문이다. 마켓플레이스에서 온 플러그인은 상태가 그대로다. 같은 APFS 볼륨(macOS)이나 Btrfs, XFS(리눅스)에서는 복제 복사가 된다. 1.1 GB에 3.9초가 걸렸고 디스크 공간을 거의 더 쓰지 않는다.
 
 ## 분리되는 것
 
 도구는 아래 항목을 복사하지도 링크하지도 않는다. 프로필마다 따로 있다.
 
-- 로그인(macOS 키체인 항목)
+- 로그인(macOS: 키체인 항목, 리눅스: 프로필 디렉터리의 `.credentials.json`)
 - `.claude.json`(계정 정보, 프로젝트 신뢰 결정, MCP 서버)
 - 대화 기록과 자동 메모리(`projects`, `history.jsonl`)
 - 조직 정책 캐시(`remote-settings.json`, `policy-limits.json`)
@@ -94,7 +97,7 @@ MCP 서버는 `--with-mcp`를 줄 때만 복사한다. MCP 서버는 회사 데�
 - 훅 스크립트와 상태 줄 명령에 `~/.claude/...`가 들어 있으면 계속 기본 디렉터리를 쓴다.
 - API 키 없이 한 Claude Console 로그인 두 개는 분리되지 않는다. Claude Code가 이 로그인을 설정 디렉터리 밖에 저장한다.
 - 새 프로필을 처음 대화형으로 시작하면 Claude Code의 초기 설정 화면이 나온다.
-- 도구는 계정을 자동으로 고르거나 바꾸지 않는다. 실행하는 명령으로 계정을 고른다.
+- 도구는 계정을 자동으로 고르거나 바꾸지 않는다. 실행하는 명령이나 메뉴의 번호로 계정을 고른다.
 - Claude 데스크톱 앱과 IDE 확장은 기본 디렉터리를 쓴다.
 
 ## 경로
@@ -105,6 +108,8 @@ MCP 서버는 `--with-mcp`를 줄 때만 복사한다. MCP 서버는 회사 데�
 | 기본 디렉터리 | `~/.claude` | `CLAUDE_PROFILE_BASE` |
 | 런처 | `~/.local/bin/claude-<name>` | `CLAUDE_PROFILE_BIN` |
 
+윈도우에서 `~`는 `%USERPROFILE%`이고 런처는 `claude-<name>.cmd`다.
+
 ## 시험
 
 ```sh
@@ -112,6 +117,32 @@ MCP 서버는 `--with-mcp`를 줄 때만 복사한다. MCP 서버는 회사 데�
 ```
 
 시험은 임시 디렉터리와 대체 `claude` 프로그램을 쓴다. 사용자의 계정은 쓰지 않는다.
+
+윈도우판은 테스트가 따로 있다: `pwsh -NoProfile -File tests/run-tests.ps1`
+
+## 윈도우
+
+`bin/claude-profile.ps1`은 Windows PowerShell 5.1과 PowerShell 7용으로 만든 같은 도구다. 명령, 옵션, 메뉴, 메시지가 같다. `bin/claude-profile.cmd`가 있어서 cmd.exe와 PowerShell에서 `claude-profile`로 실행할 수 있다.
+
+설치(PowerShell):
+
+```powershell
+$bin = "$env:USERPROFILE\.local\bin"
+New-Item -ItemType Directory -Force $bin | Out-Null
+Copy-Item bin\claude-profile.ps1, bin\claude-profile.cmd $bin
+```
+
+`%USERPROFILE%\.local\bin`은 Claude Code 설치 프로그램이 `claude.exe`를 넣는 폴더라서 보통 이미 `PATH`에 있다.
+
+macOS, 리눅스와 다른 점:
+
+- 런처는 `claude-<name>.cmd`다.
+- `jq`가 필요 없다.
+- link 모드: 심볼릭 링크를 만들 수 없으면 디렉터리는 정션으로 연결한다. 파일은 심볼릭 링크가 필요하고, 개발자 모드(설정 > 시스템 > 개발자용)나 관리자 권한이 있어야 한다. 없으면 `add`가 멈추고 만든 것을 지운다. 이때는 `--copy`를 쓴다.
+- 복사는 일반 복사다. 복제 단계가 없다.
+- 로그인은 리눅스처럼 프로필 디렉터리의 `.credentials.json`이다.
+
+윈도우판은 macOS의 `pwsh`로 시험했다(`pwsh -NoProfile -File tests/run-tests.ps1`). 아직 윈도우에서 실행하지 않았다. 정션, 심볼릭 링크, `.cmd` 런처, Windows PowerShell 5.1은 윈도우 컴퓨터에서 확인해야 한다.
 
 ## 문서
 

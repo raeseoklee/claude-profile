@@ -1,6 +1,6 @@
 # claude-profile
 
-`claude-profile` keeps several Claude Code accounts signed in on one Mac.
+`claude-profile` keeps several Claude Code accounts signed in on one computer: macOS, Linux, or Windows.
 Each account gets its own configuration directory and its own command, for example `claude-work`.
 
 Korean version: [README.ko.md](README.ko.md)
@@ -9,9 +9,9 @@ Claude Code keeps one login per configuration directory. The official method for
 
 ## Requirements
 
-- macOS 15
+- macOS 15, or Linux with Bash 4+ and GNU coreutils (Windows: see [Windows](#windows))
 - Claude Code 2.1.336 or later (`claude` on `PATH`)
-- `jq` (macOS 15 supplies `/usr/bin/jq`)
+- `jq` (macOS 15 supplies `/usr/bin/jq`; on Linux install it, for example `sudo apt install jq`)
 
 ## Install
 
@@ -19,7 +19,7 @@ Claude Code keeps one login per configuration directory. The official method for
 ln -s "$PWD/bin/claude-profile" ~/.local/bin/claude-profile
 ```
 
-`~/.local/bin` must be on `PATH`.
+`~/.local/bin` must be on `PATH`. The same line works on Linux.
 
 ## Quick start
 
@@ -29,6 +29,8 @@ claude-work                  # start Claude Code with the second account
 claude                       # your first account, as before
 claude-profile list          # show all profiles and who is signed in
 ```
+
+Run `claude-profile` without a command in a terminal to get a menu that asks for each step: what to do, the profile name, the mode, the source, and so on. It shows the command before it runs it.
 
 ## Commands
 
@@ -42,6 +44,7 @@ claude-profile list          # show all profiles and who is signed in
 | `run <name> [arguments]` | Start Claude Code with a profile, without the launcher |
 | `path <name>` | Print the configuration directory |
 | `remove <name> [--yes]` | Sign out, delete the launcher and the profile |
+| `menu` | Ask for the command and its values step by step (also `claude-profile` without a command, in a terminal) |
 | `help`, `version` | Show the usage or the version |
 
 Options of `add`:
@@ -70,13 +73,13 @@ Options of `add`:
 
 These items are settings: `settings.json`, `CLAUDE.md`, `keybindings.json`, `commands`, `skills`, `agents`, `output-styles`, `rules`, `workflows`, `themes`.
 
-`plugins` is always copied, not linked. The copy does not include `plugins/synced`, because that directory belongs to one claude.ai account. Plugins that come from marketplaces keep their status. On the same APFS volume the copy is a clone: 1.1 GB took 3.9 seconds and uses almost no additional disk space.
+`plugins` is always copied, not linked. The copy does not include `plugins/synced`, because that directory belongs to one claude.ai account. Plugins that come from marketplaces keep their status. On the same APFS volume (macOS) or on Btrfs or XFS (Linux) the copy is a clone: 1.1 GB took 3.9 seconds and uses almost no additional disk space.
 
 ## What stays separate
 
 The tool does not copy or link these entries. Each profile has its own:
 
-- Login (macOS Keychain entry)
+- Login (macOS: Keychain entry; Linux: `.credentials.json` in the profile directory)
 - `.claude.json` (account details, project trust decisions, MCP servers)
 - Conversation history and auto memory (`projects`, `history.jsonl`)
 - Organization policy caches (`remote-settings.json`, `policy-limits.json`)
@@ -94,7 +97,7 @@ MCP servers are not copied unless you give `--with-mcp`. An MCP server can read 
 - Hook scripts and status line commands that contain `~/.claude/...` continue to use the base directory.
 - Two Claude Console sign-ins without an API key are not kept apart. Claude Code stores them outside the configuration directory.
 - The first interactive start of a new profile shows the Claude Code onboarding screens.
-- The tool does not select or change the account automatically. You select the account with the command that you run.
+- The tool does not select or change the account automatically. You select the account with the command that you run, or with a number in the menu.
 - The Claude desktop application and IDE extensions use the base directory.
 
 ## Paths
@@ -105,6 +108,8 @@ MCP servers are not copied unless you give `--with-mcp`. An MCP server can read 
 | Base directory | `~/.claude` | `CLAUDE_PROFILE_BASE` |
 | Launchers | `~/.local/bin/claude-<name>` | `CLAUDE_PROFILE_BIN` |
 
+On Windows `~` is `%USERPROFILE%` and the launcher is `claude-<name>.cmd`.
+
 ## Tests
 
 ```sh
@@ -112,6 +117,32 @@ MCP servers are not copied unless you give `--with-mcp`. An MCP server can read 
 ```
 
 The tests use a temporary directory and a replacement `claude` program. They do not use your account.
+
+The Windows version has its own tests: `pwsh -NoProfile -File tests/run-tests.ps1`.
+
+## Windows
+
+`bin/claude-profile.ps1` is the same tool for Windows PowerShell 5.1 and PowerShell 7. It has the same commands, options, menu, and messages. `bin/claude-profile.cmd` lets you type `claude-profile` in cmd.exe and in PowerShell.
+
+Install (PowerShell):
+
+```powershell
+$bin = "$env:USERPROFILE\.local\bin"
+New-Item -ItemType Directory -Force $bin | Out-Null
+Copy-Item bin\claude-profile.ps1, bin\claude-profile.cmd $bin
+```
+
+`%USERPROFILE%\.local\bin` is where the Claude Code installer puts `claude.exe`, so it is usually on `PATH` already.
+
+Differences from macOS and Linux:
+
+- The launcher is `claude-<name>.cmd`.
+- `jq` is not needed.
+- Link mode: a directory becomes a junction when a symbolic link is not allowed. A file needs a symbolic link, which needs Developer Mode (Settings > System > For developers) or administrator rights. Without them, `add` stops and removes what it made; use `--copy` instead.
+- Copies are ordinary copies; there is no clone step.
+- The login is `.credentials.json` in the profile directory, as on Linux.
+
+The Windows version is tested with `pwsh` on macOS (`pwsh -NoProfile -File tests/run-tests.ps1`). It has not run on Windows yet: junctions, symbolic links, the `.cmd` launchers, and Windows PowerShell 5.1 still need a check on a Windows computer.
 
 ## Documents
 
