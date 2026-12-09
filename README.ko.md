@@ -34,7 +34,11 @@ claude                       # 첫 번째 계정은 전과 같다
 claude-profile list          # 모든 프로필과 로그인된 계정을 보여 준다
 ```
 
+![claude-profile list](docs/images/list.png)
+
 터미널에서 명령 없이 `claude-profile`만 실행하면 메뉴가 나온다. 할 일, 프로필 이름, 모드, 원본 등을 한 단계씩 묻고, 실행 전에 만들어진 명령을 보여 준다.
+
+![메뉴로 프로필을 한 단계씩 추가한다](docs/images/menu.gif)
 
 ## 명령
 
@@ -121,6 +125,8 @@ MCP 서버는 `--with-mcp`를 줄 때만 복사한다. MCP 서버는 회사 데�
 ```
 
 시험은 임시 디렉터리와 대체 `claude` 프로그램을 쓴다. 사용자의 계정은 쓰지 않는다.
+
+스크린샷은 `docs/demo`에서 대체 `claude`로 만든다. 실제 계정은 쓰지 않는다: `vhs docs/demo/menu.tape`, `vhs docs/demo/list.tape`([vhs](https://github.com/charmbracelet/vhs)).
 
 윈도우판은 테스트가 따로 있다: `pwsh -NoProfile -File tests/run-tests.ps1`
 

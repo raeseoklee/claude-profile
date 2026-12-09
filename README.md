@@ -34,7 +34,11 @@ claude                       # your first account, as before
 claude-profile list          # show all profiles and who is signed in
 ```
 
+![claude-profile list](docs/images/list.png)
+
 Run `claude-profile` without a command in a terminal to get a menu that asks for each step: what to do, the profile name, the mode, the source, and so on. It shows the command before it runs it.
+
+![The menu adds a profile step by step](docs/images/menu.gif)
 
 ## Commands
 
@@ -121,6 +125,8 @@ On Windows `~` is `%USERPROFILE%` and the launcher is `claude-<name>.cmd`.
 ```
 
 The tests use a temporary directory and a replacement `claude` program. They do not use your account.
+
+The screenshots come from `docs/demo` with a replacement `claude` and no real account: `vhs docs/demo/menu.tape`, `vhs docs/demo/list.tape` ([vhs](https://github.com/charmbracelet/vhs)).
 
 The Windows version has its own tests: `pwsh -NoProfile -File tests/run-tests.ps1`.
 
